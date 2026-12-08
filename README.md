@@ -111,7 +111,7 @@ Use `get_reference_data` to discover valid field enum values.
 
 ## Notes
 
-- Rate limit: 320 requests / rolling 60-second window (enforced by the API).
+- Rate limit: 320 requests / rolling 60-second window (enforced by the API). On `429` the server retries up to 3 times, honouring `Retry-After` or backing off 1s, 2s, 4s.
 - Subscription tiers: **Atlas** (all endpoints) and **Allocate** (excludes funds and allocator commitments).
 - Tokens are valid for 24 hours; this server refreshes them automatically.
 
