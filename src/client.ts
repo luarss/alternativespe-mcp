@@ -26,6 +26,8 @@ export interface ListParams {
   filters?: Record<string, unknown>;
 }
 
+export type QueryParams = Record<string, string | number | undefined>;
+
 const DEFAULT_BASE_URL = "https://api.altdmp.io/v3";
 
 /** Refresh the token this many milliseconds before it actually expires. */
@@ -96,8 +98,12 @@ export class AltDmpClient {
   /**
    * GET a resource under /partners/, e.g. `capital-receivers/{uuid}/`.
    */
-  async get(path: string): Promise<unknown> {
-    return this.request("GET", this.partnersUrl(path));
+  async get(path: string, query: QueryParams = {}): Promise<unknown> {
+    const url = new URL(this.partnersUrl(path));
+    for (const [key, value] of Object.entries(query)) {
+      if (value != null && value !== "") url.searchParams.set(key, String(value));
+    }
+    return this.request("GET", url.toString());
   }
 
   /**

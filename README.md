@@ -13,16 +13,30 @@ An [MCP](https://modelcontextprotocol.io) server for the **Alternatives Partner 
 | Tool | Endpoint | Description |
 |------|----------|-------------|
 | `search_capital_receivers` | `POST /capital-receivers/` | Funded companies / startups |
-| `get_capital_receiver` | `GET /capital-receivers/{uuid}/` | Company detail: financials, cap table, investors, deals, news |
+| `get_capital_receiver` | `GET /capital-receivers/{uuid}/` | Company profile |
 | `search_capital_allocators` | `POST /capital-allocators/` | Investors (VC/PE, corporates, family offices) |
-| `get_capital_allocator` | `GET /capital-allocators/{uuid}/` | Investor detail: investments, AUM, commitments, funds, news |
+| `get_capital_allocator` | `GET /capital-allocators/{uuid}/` | Investor profile |
 | `search_funds` | `POST /funds/` | Funds (Atlas tier) |
-| `get_fund` | `GET /funds/{uuid}/` | Fund detail: performance, AUM, commitments, investments |
+| `get_fund` | `GET /funds/{uuid}/` | Fund profile (Atlas tier) |
 | `search_people` | `POST /people/` | Founders, directors, executives |
-| `get_person` | `GET /people/{uuid}/` | Person detail: roles, investments, news |
+| `get_person` | `GET /people/{uuid}/` | Person profile |
 | `search_service_providers` | `POST /service-providers/` | Auditors, legal & professional services |
+| `get_service_provider` | `GET /service-providers/{uuid}/` | Service provider profile |
 | `search_investors` | `POST /investors/` | Cross-entity investor discovery |
-| `get_reference_data` | `GET /reference-data/` | Enums, countries, industries, themes |
+| `get_reference_data` | `GET /reference-data/` | Enums, countries, cities, industries, SIC codes; optional `type` / `enum_categories` |
+| `get_entity_related` | `GET /{entity}/{uuid}/{resource}/` | Sub-resources of one record (see below) |
+| `batch_related` | `POST /{entity}/{resource}/` | The same data for up to 1000 records per call |
+
+`get_entity_related` resources:
+
+| Entity | Resources |
+|---|---|
+| `capital_receiver` | `financials`, `captable`, `investors` (managed cap tables only), `deals` (supports `filters`), `news` |
+| `capital_allocator` | `investments`, `aum`, `commitments` (Atlas tier), `financials`, `captable`, `funds`, `news` |
+| `fund` (Atlas tier) | `performance`, `aum`, `commitments`, `investments`, `news` |
+| `person` | `roles`, `investments`, `news` |
+
+`batch_related` endpoints: `capital_receiver_financials`, `capital_receiver_deals`, `capital_receiver_news`, `capital_receiver_deal_share_types`, `capital_allocator_aum`, `fund_performance` (Atlas tier), `people_roles`. `capital_receiver_deals` can run market-wide without `uuids` when `conditions` include a date lower bound such as `{"op": "gte", "field": "date", "value": "2025-01-01"}`.
 
 ## Setup
 
