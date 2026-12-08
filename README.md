@@ -3,6 +3,7 @@
 [![npm](https://img.shields.io/npm/v/alternativespe-mcp)](https://www.npmjs.com/package/alternativespe-mcp)
 [![MCP Registry](https://img.shields.io/badge/MCP%20Registry-io.github.luarss%2Falternativespe--mcp-blue)](https://registry.modelcontextprotocol.io/v0/servers?search=alternativespe)
 [![License: WTFPL](https://img.shields.io/badge/license-WTFPL-brightgreen)](LICENSE)
+[![alternativespe-mcp MCP server](https://glama.ai/mcp/servers/luarss/alternativespe-mcp/badges/score.svg)](https://glama.ai/mcp/servers/luarss/alternativespe-mcp)
 
 An [MCP](https://modelcontextprotocol.io) server for the **Alternatives Partner API v3** ([altdmp.io](https://docs.altdmp.io/)) — read-only programmatic access to private-market data across Southeast Asia (funded companies, investors, funds, people, service providers, deals).
 
@@ -31,6 +32,8 @@ claude mcp add alternativespe -e ALTDMP_API_KEY=your_api_key_here -- npx -y alte
   }
 }
 ```
+
+You can also browse the tools, check the quality score and try the server in the [MCP Inspector](https://glama.ai/mcp/inspector) on its [Glama listing](https://glama.ai/mcp/servers/luarss/alternativespe-mcp) before installing.
 
 ## Example prompts
 
