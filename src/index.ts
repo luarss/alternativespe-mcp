@@ -54,7 +54,7 @@ const listShape = {
     .string()
     .optional()
     .describe('Field to order by; prefix with "-" for descending.'),
-  limit: z.number().int().min(1).max(100).optional().describe("Page size (default API value)."),
+  limit: z.number().int().min(1).max(1000).optional().describe("Page size, 1-1000 (API default 20)."),
   offset: z.number().int().min(0).optional().describe("Pagination offset."),
 };
 
@@ -136,8 +136,8 @@ registerList(
 registerDetail(
   "get_capital_receiver",
   "capital-receivers",
-  "Get a capital receiver (company) detail by UUID: financials, cap table, " +
-    "investors, deals and news.",
+  "Get a capital receiver (company) profile by UUID. For financials, cap table, " +
+    "investors, deals or news use get_entity_related.",
 );
 
 registerList(
@@ -148,15 +148,16 @@ registerList(
 registerDetail(
   "get_capital_allocator",
   "capital-allocators",
-  "Get a capital allocator (investor) detail by UUID: investments, AUM, " +
-    "commitments, financials, cap table, funds and news.",
+  "Get a capital allocator (investor) profile by UUID. For investments, AUM, " +
+    "commitments, financials, cap table, funds or news use get_entity_related.",
 );
 
 registerList("search_funds", "funds/", "List/filter funds. (Atlas subscription tier only.)");
 registerDetail(
   "get_fund",
   "funds",
-  "Get a fund detail by UUID: performance, AUM, commitments, investments and news.",
+  "Get a fund profile by UUID. (Atlas subscription tier only.) For performance, AUM, " +
+    "commitments, investments or news use get_entity_related.",
 );
 
 registerList(
@@ -167,13 +168,18 @@ registerList(
 registerDetail(
   "get_person",
   "people",
-  "Get a person detail by UUID: roles, investments and news.",
+  "Get a person profile by UUID. For roles, investments or news use get_entity_related.",
 );
 
 registerList(
   "search_service_providers",
   "service-providers/",
   "List/filter service providers (auditors, legal and professional services firms).",
+);
+registerDetail(
+  "get_service_provider",
+  "service-providers",
+  "Get a service provider profile by UUID.",
 );
 
 registerList(
@@ -188,12 +194,211 @@ server.registerTool(
   {
     description:
       "Get reference data: enums, countries, industries, themes and other " +
-      "controlled vocabularies used by filter fields.",
-    inputSchema: {},
+      "controlled vocabularies used by filter fields. The full response is large; " +
+      "pass type to fetch one section.",
+    inputSchema: {
+      type: z
+        .string()
+        .optional()
+        .describe(
+          "Section to return, e.g. enums, countries, cities, industries, business_sic_codes.",
+        ),
+      enum_categories: z
+        .string()
+        .optional()
+        .describe("Comma-separated enum categories to return when type is enums."),
+    },
   },
-  async () => {
+  async ({ type, enum_categories }) => {
     try {
-      return ok(await client.get("reference-data/"));
+      return ok(await client.get("reference-data/", { type, enum_categories }));
+    } catch (err) {
+      return fail(err);
+    }
+  },
+);
+
+const relatedResources = {
+  capital_receiver: {
+    path: "capital-receivers",
+    resources: ["financials", "captable", "investors", "deals", "news"],
+  },
+  capital_allocator: {
+    path: "capital-allocators",
+    resources: ["investments", "aum", "commitments", "financials", "captable", "funds", "news"],
+  },
+  fund: {
+    path: "funds",
+    resources: ["performance", "aum", "commitments", "investments", "news"],
+  },
+  person: {
+    path: "people",
+    resources: ["roles", "investments", "news"],
+  },
+} as const;
+
+type RelatedEntity = keyof typeof relatedResources;
+
+const filterableRelatedResources = new Set(["capital_receiver/deals"]);
+
+const allRelatedResourceNames = [
+  ...new Set(Object.values(relatedResources).flatMap((entry) => entry.resources)),
+] as [string, ...string[]];
+
+function describeRelatedResources(): string {
+  return Object.entries(relatedResources)
+    .map(([entity, entry]) => `${entity}: ${entry.resources.join(", ")}`)
+    .join("; ");
+}
+
+server.registerTool(
+  "get_entity_related",
+  {
+    description:
+      "Get data related to one entity by UUID (sub-resources of its profile). " +
+      `Valid combinations — ${describeRelatedResources()}. ` +
+      "All fund resources and the commitments resources are Atlas subscription tier only. " +
+      "filters is only supported for capital_receiver deals. capital_receiver investors " +
+      "is only available for companies with a managed cap table.",
+    inputSchema: {
+      entity: z
+        .enum(Object.keys(relatedResources) as [RelatedEntity, ...RelatedEntity[]])
+        .describe("Entity type the UUID belongs to."),
+      uuid: uuidShape.uuid,
+      resource: z.enum(allRelatedResourceNames).describe("Related resource to fetch."),
+      filters: filterTree.optional(),
+      limit: listShape.limit,
+      offset: listShape.offset,
+    },
+  },
+  async ({ entity, uuid, resource, filters, limit, offset }) => {
+    const entry = relatedResources[entity];
+    if (!(entry.resources as readonly string[]).includes(resource)) {
+      return fail(
+        new Error(
+          `${entity} has no "${resource}" resource. Valid resources: ${entry.resources.join(", ")}.`,
+        ),
+      );
+    }
+    const path = `${entry.path}/${uuid}/${resource}/`;
+    try {
+      if (filters) {
+        if (!filterableRelatedResources.has(`${entity}/${resource}`)) {
+          return fail(new Error(`filters is not supported for ${entity} ${resource}.`));
+        }
+        return ok(await client.list(path, { filters, limit, offset }));
+      }
+      return ok(await client.get(path, { limit, offset }));
+    } catch (err) {
+      return fail(err);
+    }
+  },
+);
+
+const batchEndpoints = {
+  capital_receiver_financials: {
+    path: "capital-receivers/financials/",
+    parentFields: ["capital_receiver_uuid"],
+  },
+  capital_receiver_deals: {
+    path: "capital-receivers/deals/",
+    parentFields: ["capital_receiver_uuid"],
+  },
+  capital_receiver_news: {
+    path: "capital-receivers/news/",
+    parentFields: ["capital_receiver_uuid"],
+  },
+  capital_receiver_deal_share_types: {
+    path: "capital-receivers/deal-share-types/",
+    parentFields: ["capital_receiver_uuid"],
+  },
+  capital_allocator_aum: {
+    path: "capital-allocators/aum/",
+    parentFields: ["capital_allocator_uuid"],
+  },
+  fund_performance: {
+    path: "funds/performance/",
+    parentFields: ["fund_uuid"],
+  },
+  people_roles: {
+    path: "people/roles/",
+    parentFields: [
+      "person_uuid",
+      "capital_allocator_uuid",
+      "capital_receiver_uuid",
+      "legal_entity_uuid",
+    ],
+  },
+} as const;
+
+type BatchEndpoint = keyof typeof batchEndpoints;
+
+const MAX_BATCH_UUIDS = 1000;
+
+server.registerTool(
+  "batch_related",
+  {
+    description:
+      "Fetch related data for many entities in one request (up to 1000 UUIDs). " +
+      "Endpoints: capital_receiver_financials, capital_receiver_deals, capital_receiver_news, " +
+      "capital_receiver_deal_share_types, capital_allocator_aum, fund_performance (Atlas only), " +
+      "people_roles. capital_receiver_deals may omit uuids for a market-wide query if " +
+      'conditions include a date lower bound, e.g. {"op": "gte", "field": "date", "value": "2025-01-01"}.',
+    inputSchema: {
+      endpoint: z
+        .enum(Object.keys(batchEndpoints) as [BatchEndpoint, ...BatchEndpoint[]])
+        .describe("Batch endpoint to call."),
+      uuids: z
+        .array(z.string())
+        .max(MAX_BATCH_UUIDS)
+        .optional()
+        .describe("Parent entity UUIDs to fetch related data for."),
+      parent_field: z
+        .string()
+        .optional()
+        .describe(
+          "Field the UUIDs refer to. Defaults to the endpoint's parent; for people_roles one of " +
+            "person_uuid (default), capital_allocator_uuid, capital_receiver_uuid, legal_entity_uuid.",
+        ),
+      conditions: z
+        .array(z.record(z.any()))
+        .optional()
+        .describe(
+          'Extra {"op", "field", "value"} conditions ANDed with the UUID filter.',
+        ),
+      ordering: listShape.ordering,
+      limit: listShape.limit,
+      offset: listShape.offset,
+    },
+  },
+  async ({ endpoint, uuids, parent_field, conditions, ordering, limit, offset }) => {
+    const entry = batchEndpoints[endpoint];
+    const parentField = parent_field ?? entry.parentFields[0];
+    if (!(entry.parentFields as readonly string[]).includes(parentField)) {
+      return fail(
+        new Error(
+          `${endpoint} does not accept parent_field "${parentField}". ` +
+            `Valid: ${entry.parentFields.join(", ")}.`,
+        ),
+      );
+    }
+    const allConditions: Record<string, unknown>[] = [];
+    if (uuids?.length) {
+      allConditions.push({ op: "in", field: parentField, value: uuids });
+    }
+    allConditions.push(...(conditions ?? []));
+    if (allConditions.length === 0) {
+      return fail(new Error("Provide uuids, or conditions for a market-wide deals query."));
+    }
+    try {
+      return ok(
+        await client.list(entry.path, {
+          filters: { all: allConditions },
+          ordering,
+          limit,
+          offset,
+        }),
+      );
     } catch (err) {
       return fail(err);
     }
