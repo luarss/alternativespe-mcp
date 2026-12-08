@@ -1,12 +1,50 @@
 # alternativespe-mcp
 
-An [MCP](https://modelcontextprotocol.io) server for the **Alternatives Partner API v3** ([altdmp.io](https://docs.altdmp.io/)) — read-only programmatic access to private-market data across Southeast Asia (funded companies, investors, funds, people, service providers).
+[![npm](https://img.shields.io/npm/v/alternativespe-mcp)](https://www.npmjs.com/package/alternativespe-mcp)
+[![MCP Registry](https://img.shields.io/badge/MCP%20Registry-io.github.luarss%2Falternativespe--mcp-blue)](https://registry.modelcontextprotocol.io/v0/servers?search=alternativespe)
+[![License: WTFPL](https://img.shields.io/badge/license-WTFPL-brightgreen)](LICENSE)
+
+An [MCP](https://modelcontextprotocol.io) server for the **Alternatives Partner API v3** ([altdmp.io](https://docs.altdmp.io/)) — read-only programmatic access to private-market data across Southeast Asia (funded companies, investors, funds, people, service providers, deals).
+
+> Community project, not affiliated with or endorsed by Alternatives.pe. You need your own Partner API subscription and key; data access follows your plan (Allocate / Atlas).
+
+## Quick start
+
+Get an API key from your Alternatives.pe account (or `support@alternatives.pe`), then:
+
+**Claude Code**
+
+```bash
+claude mcp add alternativespe -e ALTDMP_API_KEY=your_api_key_here -- npx -y alternativespe-mcp
+```
+
+**Claude Desktop / other MCP clients** (`claude_desktop_config.json` or equivalent):
+
+```json
+{
+  "mcpServers": {
+    "alternativespe": {
+      "command": "npx",
+      "args": ["-y", "alternativespe-mcp"],
+      "env": { "ALTDMP_API_KEY": "your_api_key_here" }
+    }
+  }
+}
+```
+
+## Example prompts
+
+- "Find Singapore fintech companies that raised over US$50M and list their latest rounds."
+- "Which deals were announced in Southeast Asia since 1 November? Group them by deal type."
+- "Show Sequoia Capital's portfolio investments and the funds it manages."
+- "Who are the directors of <company>, and what other roles do they hold?"
 
 ## Features
 
 - Handles the API-key → bearer-token exchange automatically, with token caching/refresh.
 - Exposes each list endpoint with the full POST **filter tree** (`all`/`any`/`not` + operators), plus `search`, `ordering`, `limit`, `offset`.
-- Detail-by-UUID tools for every core entity.
+- Detail-by-UUID tools for every core entity, plus sub-resources (deals, financials, cap tables, news, AUM, roles, ...) and batch endpoints for up to 1000 records per call.
+- Retries rate-limited (`429`) requests with backoff.
 
 ## Tools
 
@@ -38,50 +76,14 @@ An [MCP](https://modelcontextprotocol.io) server for the **Alternatives Partner 
 
 `batch_related` endpoints: `capital_receiver_financials`, `capital_receiver_deals`, `capital_receiver_news`, `capital_receiver_deal_share_types`, `capital_allocator_aum`, `fund_performance` (Atlas tier), `people_roles`. `capital_receiver_deals` can run market-wide without `uuids` when `conditions` include a date lower bound such as `{"op": "gte", "field": "date", "value": "2025-01-01"}`.
 
-## Setup
+## Development
 
 ```bash
 npm install
 npm run build
 ```
 
-Set your API key (obtain credentials from `support@alternatives.pe`):
-
-```bash
-export ALTDMP_API_KEY=your_api_key_here
-```
-
-## Usage with Claude Desktop / Claude Code
-
-Add to your MCP config (e.g. `claude_desktop_config.json`):
-
-```json
-{
-  "mcpServers": {
-    "alternativespe": {
-      "command": "node",
-      "args": ["/absolute/path/to/alternativespe-mcp/dist/index.js"],
-      "env": {
-        "ALTDMP_API_KEY": "your_api_key_here"
-      }
-    }
-  }
-}
-```
-
-Or, for local development without building:
-
-```json
-{
-  "mcpServers": {
-    "alternativespe": {
-      "command": "npx",
-      "args": ["tsx", "/absolute/path/to/alternativespe-mcp/src/index.ts"],
-      "env": { "ALTDMP_API_KEY": "your_api_key_here" }
-    }
-  }
-}
-```
+Run from source by pointing your MCP client at `node /absolute/path/to/alternativespe-mcp/dist/index.js` (or `npx tsx src/index.ts`) with `ALTDMP_API_KEY` set. Inside this repo, `.mcp.json` loads the key from a gitignored `.env`.
 
 ## Filtering
 
