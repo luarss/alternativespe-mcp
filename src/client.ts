@@ -6,7 +6,7 @@
  */
 
 export interface AltDmpClientOptions {
-  apiKey: string;
+  apiKey?: string;
   /** Base URL without a trailing slash, e.g. https://api.altdmp.io/v3 */
   baseUrl?: string;
 }
@@ -45,16 +45,13 @@ export class AltDmpError extends Error {
 }
 
 export class AltDmpClient {
-  private readonly apiKey: string;
+  private readonly apiKey: string | undefined;
   private readonly baseUrl: string;
   private token: string | null = null;
   private tokenExpiresAt = 0; // epoch ms
   private tokenRefresh: Promise<string> | null = null;
 
   constructor(options: AltDmpClientOptions) {
-    if (!options.apiKey) {
-      throw new Error("ALTDMP_API_KEY is required");
-    }
     this.apiKey = options.apiKey;
     this.baseUrl = (options.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, "");
   }
@@ -74,6 +71,12 @@ export class AltDmpClient {
   }
 
   private async issueToken(): Promise<string> {
+    if (!this.apiKey) {
+      throw new AltDmpError(
+        "ALTDMP_API_KEY environment variable is not set. " +
+          "Obtain credentials from support@alternatives.pe.",
+      );
+    }
     const res = await fetch(`${this.baseUrl}/token/issue/`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },

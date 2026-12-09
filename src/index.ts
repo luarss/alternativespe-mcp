@@ -15,10 +15,8 @@ import { AltDmpClient, AltDmpError, type ListParams } from "./client.js";
 const apiKey = process.env.ALTDMP_API_KEY;
 if (!apiKey) {
   console.error(
-    "ALTDMP_API_KEY environment variable is not set. " +
-      "Obtain credentials from support@alternatives.pe.",
+    "Warning: ALTDMP_API_KEY is not set; tool calls will fail until it is provided.",
   );
-  process.exit(1);
 }
 
 const client = new AltDmpClient({
