@@ -1,0 +1,11 @@
+node_modules
+dist
+.git
+.github
+.claude
+.env
+.env.*
+docs-snapshot
+scripts
+*.log
+.DS_Store
