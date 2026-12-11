@@ -616,7 +616,7 @@ Errors are always JSON. Most carry two keys: `status_code`, repeating the HTTP s
 | `429 Too Many Requests` | `Too many requests. Please slow down and retry.` | Rate limit exceeded. The body carries three extra keys — `scope`, `dimension`, and `retry_after_seconds` — naming which limit was hit. Wait for the period given in the `Retry-After` header, then retry. See Rate Limits |
 | `500 Internal Server Error` | `An unexpected error occurred. Please contact support.` | Unhandled server error. The cause is logged on our side and never returned in the response |
 
-Every endpoint can return `401`, `403`, and `500`; endpoints that take a UUID in the path can also return `404`; endpoints that accept a body or filter parameters can also return `400`. These are declared per operation in the OpenAPI schema and the Postman collection.
+Every endpoint can return `401`, `403`, and `500`; endpoints that take a UUID in the path can also return `404`; endpoints that accept a body or filter parameters can also return `400`.
 
 ### Request IDs
 
@@ -6318,7 +6318,7 @@ Any other operator on the field, or a value without a UTC offset, returns `400`.
 
 ### `last_updated_at` is deprecated
 
-`last_updated_at` keeps exactly its current value and behavior, and is marked `deprecated` in the OpenAPI schema. It covers only the profile and its registered entity, cannot be filtered, and sorts only on capital receivers, where the sort is slow. Move to `aggregate_updated_at`. `last_updated_at` will be removed in a future release, and the date will be announced here in advance.
+`last_updated_at` keeps exactly its current value and behavior. It covers only the profile and its registered entity, cannot be filtered, and sorts only on capital receivers, where the sort is slow. Move to `aggregate_updated_at`. `last_updated_at` will be removed in a future release, and the date will be announced here in advance.
 
 ## 2026-09-25
 
@@ -6402,9 +6402,9 @@ Every route now leaves out records that are unpublished or deleted, and anything
 
 ## 2026-09-16
 
-### `limit` and `offset` are now validated, and the page-size contract is published
+### `limit` and `offset` are now validated
 
-Every list endpoint takes `limit` between 1 and 1,000 (default 20) and `offset` from 0 upward (default 0). Those numbers are now declared in the OpenAPI schema on every paginated operation, so a generated client can read them rather than discover them.
+Every list endpoint takes `limit` between 1 and 1,000 (default 20) and `offset` from 0 upward (default 0).
 
 A value outside that range is refused instead of being replaced with a default. `?limit=0`, `?limit=-5`, `?limit=abc`, `?limit=10.5`, `?limit=1e9` and the equivalents for `offset` return `400 Bad Request`, keyed by the parameter at fault:
 
@@ -6763,12 +6763,6 @@ Where it applies. The capital receivers, capital allocators, funds, people, and 
 What to check. If a request of yours has been returning more rows than your filter should allow, this is the likely cause, and you will now see the `400` instead. Move the filter into the request body and use `POST`. A bare `?filters=` with no value is unaffected — it expresses no filter, and is still accepted.
 
 Same principle as the strict filter-body rules in the 2026-08-07 entry: a filter you believe restricts rows must never silently widen them.
-
-### `filters` removed from the OpenAPI schema as a query parameter
-
-The published schema advertised `filters` as a query parameter on 38 Partner API operations, none of which honored it. Several were `GET`-only sub-resources — `/capital-allocators/{uuid}/funds/`, `/{uuid}/news/`, `/{uuid}/aum/` — which accept no request body at all, so the parameter documented filtering there was no way to perform. It has been removed everywhere.
-
-If you generate a client from the schema, the `filters` query argument will disappear from these operations on your next regeneration. Nothing that worked before stops working: the parameter never had an effect. Pass the filter in the `POST` body instead, as the request examples in the schema already show.
 
 ### Long URLs no longer fail opaquely
 
