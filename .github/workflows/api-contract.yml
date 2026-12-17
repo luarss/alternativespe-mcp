@@ -1,0 +1,101 @@
+name: API contract
+
+on:
+  schedule:
+    - cron: "17 1 * * *"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: &contract-paths
+      - src/**
+      - package.json
+      - package-lock.json
+      - scripts/**
+      - docs-snapshot/**
+      - openapi-snapshot/**
+      - .github/workflows/api-contract.yml
+  pull_request:
+    paths: *contract-paths
+
+permissions:
+  contents: read
+
+jobs:
+  tools:
+    name: Tools match the schema
+    runs-on: ubuntu-latest
+    outputs:
+      result: ${{ steps.contract.outcome }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: "22"
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Download the OpenAPI schema
+        id: schema
+        continue-on-error: ${{ github.event_name != 'pull_request' }}
+        env:
+          ALTDMP_API_KEY: ${{ secrets.ALTDMP_API_KEY }}
+        run: |
+          if [ -z "$ALTDMP_API_KEY" ]; then
+            echo "::warning::ALTDMP_API_KEY is not available, so the contract check was skipped."
+            exit 0
+          fi
+          npm run openapi:fetch
+          echo "downloaded=true" >>"$GITHUB_OUTPUT"
+
+      - name: Check MCP tools against the schema
+        id: contract
+        if: steps.schema.outputs.downloaded == 'true'
+        run: npm run openapi:check
+
+  drift:
+    name: Report upstream changes
+    needs: tools
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    concurrency:
+      group: api-drift
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: "22"
+
+      - name: Snapshot the OpenAPI schema
+        id: openapi
+        continue-on-error: true
+        env:
+          ALTDMP_API_KEY: ${{ secrets.ALTDMP_API_KEY }}
+        run: |
+          npm ci --ignore-scripts
+          npm run openapi:fetch
+          npm run openapi:snapshot
+
+      - name: Fall back to the public docs
+        if: steps.openapi.outcome != 'success'
+        run: |
+          echo "::warning::The OpenAPI schema could not be snapshotted; comparing the public docs instead."
+          node scripts/snapshot-docs.mjs
+
+      - name: Open, update or close the drift issue
+        env:
+          DRIFT_SOURCE: ${{ steps.openapi.outcome == 'success' && 'openapi' || 'docs' }}
+          CONTRACT_RESULT: ${{ needs.tools.outputs.result }}
+          GH_TOKEN: ${{ github.token }}
+          DRIFT_ASSIGNEE: ${{ vars.DOCS_DRIFT_ASSIGNEE || github.repository_owner }}
+        run: bash scripts/report-docs-drift.sh
