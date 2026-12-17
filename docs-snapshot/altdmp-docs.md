@@ -677,6 +677,158 @@ The request line — the method, the full path, and the entire query string — 
 
 Long `?search=` values and long comma-separated country or UUID lists are what push a URL over the limit. Move bulk conditions into a `POST` `filters` body, or split them across pages.
 
+# OpenAPI Schema
+
+Last updated: 15 December 2026
+
+The Partner API publishes an OpenAPI 3 schema at `https://api.altdmp.io/v3/partners/openapi.json`. Download it with your access token and import it into Postman, Insomnia, or Bruno to get a ready-made collection of every Partner API endpoint.
+
+## What the Schema Covers
+
+The schema is a machine-readable description of every Partner API endpoint: its URL, parameters, request body, response fields, field types, allowed values, and error responses. It also includes the token endpoint, `POST /v3/token/issue/`, because you call it before anything else.
+
+The schema always matches the version of the API that is live. It describes structure only. For behavior such as pagination, incremental sync, entitlements, and rate limits, use the rest of this documentation.
+
+## Access
+
+The schema is available to the same accounts that can call the Partner API. You need:
+
+- An Alternatives API key. It comes with your Alternatives API account. Keep it secret, as you would a password. Contact support@alternatives.pe if you don’t have one.
+
+- Partner API access on your account. If you’re unsure whether your account has it, contact support@alternatives.pe.
+
+Requests for the schema are authenticated like every other Partner API request: send a valid access token as `Authorization: Bearer <access_token>`. A request without one returns `401 Unauthorized`.
+
+## Step 1: Get an Access Token
+
+Exchange your API key for an access token, as described in Authentication:
+
+```
+curl -X POST https://api.altdmp.io/v3/token/issue/ \
+ -H "Content-Type: application/json" \
+ -d '{"api_key": "YOUR_API_KEY"}'
+```
+
+```
+import requests
+
+resp = requests.post(
+ "https://api.altdmp.io/v3/token/issue/",
+ json={"api_key": "YOUR_API_KEY"},
+)
+token = resp.json()["access_token"]
+```
+
+Example response:
+
+```
+{
+ "access_token": "eyJ0eXAiOiJKV1Qi...",
+ "token_duration": 1440,
+ "expires_at": "2026-12-16T09:30:00.000000Z"
+}
+```
+
+The token is valid for 24 hours (`token_duration` is in minutes). Request a new one when it expires.
+
+## Step 2: Download the Schema
+
+Request the schema with your token and save it to a file:
+
+```
+curl https://api.altdmp.io/v3/partners/openapi.json \
+ -H "Authorization: Bearer YOUR_ACCESS_TOKEN" \
+ -o alternatives-partner-api.json
+```
+
+```
+resp = requests.get(
+ "https://api.altdmp.io/v3/partners/openapi.json",
+ headers={"Authorization": f"Bearer {token}"},
+)
+resp.raise_for_status()
+with open("alternatives-partner-api.json", "wb") as f:
+ f.write(resp.content)
+```
+
+You should get `200 OK` and a JSON file of about 800 KB titled “Alternatives Partner API”. Each download counts toward your rate limit like any other request, so download it when you need it rather than on every call.
+
+Download the file first, rather than giving the URL to your API client. Most clients can’t send your token when they import from a link, so the import fails with `401 Unauthorized`.
+
+## Step 3: Import the Schema
+
+### Postman
+
+- Click Import, choose files, and select `alternatives-partner-api.json`.
+
+- When Postman asks how to import it, choose Postman Collection.
+
+- Postman creates a collection named “Alternatives Partner API”, with a folder per area: capital receivers, capital allocators, funds, people, investors, service providers, reference data, and authorization tokens.
+
+### Insomnia
+
+- Choose Import, then From File, and select `alternatives-partner-api.json`.
+
+- Insomnia creates a collection with one request per endpoint.
+
+### Bruno
+
+- Choose Import Collection, then OpenAPI V3 Spec, and select `alternatives-partner-api.json`.
+
+- Pick a folder to save the collection in.
+
+Menu names change between versions of each tool. If you can’t find these options, look for the tool’s import from an OpenAPI or Swagger file.
+
+## Step 4: Make Your First Request
+
+- Open the collection’s settings and check that the base URL variable (usually `baseUrl`) is `https://api.altdmp.io`.
+
+- In the collection’s Authorization settings, choose Bearer Token and paste the access token from step 1. If the collection already uses a token variable such as `bearerToken`, set that variable’s value instead.
+
+- Make sure each request inherits its authorization from the collection.
+
+- Run a list request, for example List fund profiles (`GET /v3/partners/funds/`). You should get `200 OK` with a page of results.
+
+- Copy a `uuid` from the results and run the matching detail request, for example `GET /v3/partners/funds/{uuid}/`.
+
+When the token expires after 24 hours, run the Issue a new access token request in the collection’s authorization tokens folder, then paste the new token into the collection’s authorization.
+
+## Keeping Your Copy Up to Date
+
+The schema changes when we release changes to the Partner API, and the URL always serves the current version. A copy you downloaded does not update itself.
+
+- Download a fresh copy before you start new integration work, and at least once a month.
+
+- Compare it with your previous copy to see what changed. Keep downloaded copies in version control so a plain diff shows the changes, or use an OpenAPI diff tool to list added, changed, and removed fields.
+
+- Re-import it into your API client the same way as in step 3. If your client offers to replace the existing collection, replace it. Otherwise import it alongside, move over anything you customized, and delete the old collection.
+
+- Regenerate any client code you built from the schema, and run your tests against it.
+
+New fields and endpoints can appear in any release. Build your integration to ignore response fields it doesn’t recognize, so a new field never breaks it. The Changelog lists every change.
+
+## Other Ways to Use the Schema
+
+The schema is standard OpenAPI 3, so most API tooling can read it.
+
+- Generate a client library. Tools such as OpenAPI Generator (many languages) or openapi-typescript (TypeScript types) build typed request and response code from the file, so you don’t write it by hand.
+
+- Validate responses in your tests. Check that the responses your integration receives match the schema, so you catch a mismatch early.
+
+- Review changes between versions. An OpenAPI diff tool compares two downloaded copies and lists what was added, changed, or removed.
+
+- Give it to an AI coding assistant. Pointing an assistant at the file gives it the exact endpoints, parameters, and field types to write integration code against.
+
+## Schema Download Errors
+
+| Status | Meaning | What to do |
+| `401 Unauthorized` | The token is missing, malformed, or expired | Check the header reads `Authorization: Bearer <access_token>`. Tokens last 24 hours, so get a new one with `POST /v3/token/issue/` |
+| `403 Forbidden` | Your account doesn’t have Partner API access | Contact support@alternatives.pe |
+| `404 Not Found` | The URL is wrong | Use `https://api.altdmp.io/v3/partners/openapi.json` exactly |
+| `429 Too Many Requests` | You’ve hit the rate limit. Downloading the schema counts toward it | Wait the number of seconds in `retry_after_seconds` in the response body, then try again. See Rate Limits |
+
+If you’re still stuck, email support@alternatives.pe with the URL you called, the response status, and the response’s `X-Request-ID` header.
+
 # Plans and Access
 
 Last updated: 27 October 2026
@@ -795,7 +947,7 @@ A `403` on an endpoint listed above as ✗ for your plan is expected — it mean
 
 # Migrating from v2 to v3
 
-Last updated: 30 October 2026
+Last updated: 16 December 2026
 
 The v3 Partner API is a complete redesign of the legacy VentureCap v2 API. It is not a wire-compatible upgrade — it is a new contract. This guide covers everything you need to update your integration.
 
@@ -1380,7 +1532,7 @@ v2 fields, filters, and endpoints that have no direct v3 equivalent.
 | Company Financials | `shareholders[].value_of_investment_at_last_round_valuation` | Medium | Not in Partner API. |
 | Company Financials | `per_share_class_summary[]` (raw `share_class_id`) | Low | Largely covered by `deals[].transactions[]`. Raw integer `share_class_id` is unavailable. |
 | Investors | `investor_uen` on list | Low | Use `/capital-receivers/{uuid}/investors/` `registration_numbers[].reg_number`. |
-| Investors | `investment_date` on list | Low | Use `first_investment_date` / `latest_investment_date` on `/capital-receivers/{uuid}/investors/`. |
+| Investors | `investment_date` on list | Low | The `/investors/` list returns `first_investment_date` / `latest_investment_date` per investor. For dates per company, use the same fields on `/capital-receivers/{uuid}/investors/`. |
 | Investors | Per-company stage amounts on `/investments/` | Medium | Only on investor list as `investments_by_deal_type`; not per-company on `/investments/`. |
 | Investors | Valuation calculations (`value_of_investment_at_last_round_valuation*`) | Medium | Not in Partner API. |
 | Investors | Share-class amounts (`amount_invested_ordinary`, `_preference`) | Low | Not in Partner API. |
@@ -1581,7 +1733,7 @@ Email support@alternatives.pe with the specific field and use case. Many gaps ha
 
 # Filtering
 
-Last updated: 2 December 2026
+Last updated: 16 December 2026
 
 Every list endpoint in the Partner API accepts the same filter grammar: a `filters` object in a `POST` body, built from a fixed set of operators over a documented set of field names per endpoint. This page is the reference for that grammar — the operators, their exact matching behavior, the body shapes that are accepted, the supported filter fields for each endpoint, and what happens to a field name an endpoint does not support.
 
@@ -2019,7 +2171,7 @@ The seven monetary fields are filtered in whole US dollars, the same unit and th
 
 Preference flags — `is_open_to_first_time_fund`, `is_open_to_co_investment`, `has_preference_for_balanced_funds`, `has_preference_for_hybrid_funds`, `has_preference_for_special_situation_funds`, `has_preference_for_separate_account`
 
-Portfolio — `has_startup_investments`
+Portfolio — `has_startup_investments`, `startup_investment_domicile_country_iso_alpha3`
 
 Change tracking: `aggregate_updated_at`
 
@@ -2036,6 +2188,22 @@ Change tracking: `aggregate_updated_at`
 ```
 
 It is a filter only, and there is no query-parameter form, since this list takes filters from the body alone.
+
+`startup_investment_domicile_country_iso_alpha3` selects firms that invested in a startup domiciled in given countries. It matches a firm with at least one startup investment, counted exactly as for `has_startup_investments`, into a startup domiciled in one of the listed countries (ISO alpha-3 codes). The country is the startup’s, not the firm’s: `domicile_country_*` and `headquarters_country_*` are the firm’s own. Use `in` with a non-empty list of codes, or `eq` with one code:
+
+```
+{"filters": {"all": [
+ {"op": "in", "field": "startup_investment_domicile_country_iso_alpha3", "value": ["SGP", "MYS", "VNM"]}
+]}}
+```
+
+- It must sit under `all`, `any`, or `not`. At the top level, or in the field-keyed form, it returns `400 Bad Request`.
+
+- One country list per request. Two conditions with different lists return `400`.
+
+- It only narrows: every firm it matches also matches `has_startup_investments` `true`, so sending both changes nothing. Leaving it out returns what you got before.
+
+- It is a filter only and is not returned on rows.
 
 `ordering` accepts `display_name`, `cheque_size_min`, `cheque_size_avg`, `cheque_size_max`, `dry_powder`, `median_valuation`, `current_allocation`, `target_allocation`, `stated_count_of_investments`, `created_at`, `updated_at`, `aggregate_updated_at`, `uuid`. The default is `display_name` ascending. The `display_name` filter, ordering, and `search` use the name the row shows, which falls back to the legal entity’s or person’s name when the profile has none of its own. The `description` filter likewise matches the description shown, which falls back to the legal entity’s.
 
@@ -2307,7 +2475,7 @@ One case keys the message by the parameter at fault rather than using `detail` �
 
 # Capital Receivers
 
-Last updated: 28 October 2026
+Last updated: 16 December 2026
 
 Capital receivers are companies and startups that have received investment. This is the most frequently accessed entity type in the Partner API.
 
@@ -2865,6 +3033,9 @@ Example response (ShopBack):
  "total_secondary_shares": 0.0,
  "total_shares_sold": 250000.0,
  "amount_invested_usd": 7500000.0,
+ "total_paid_primary_usd": 7500000.0,
+ "total_paid_secondary_usd": 0.0,
+ "total_paid_usd": 7500000.0,
  "investment_by_stage_amount_usd": {
  "pre_seed": 0.0,
  "seed": 0.0,
@@ -2883,6 +3054,9 @@ Example response (ShopBack):
 | `registration_numbers` | array | Present for entity-backed investors: `reg_number`, `authority_type`, `authority_name`. |
 | `registration_number` | string, nullable | Present instead of `registration_numbers` for `person` investors — a single identifier rather than a list. |
 | `shares_*` / `current_share_holding_percentage` / `amount_invested_usd` | number, nullable | `current_share_holding_percentage` is a percentage — `12.5` means 12.5%. |
+| `total_paid_primary_usd` | number, nullable | Cash the investor paid in primary purchases (USD): what the company received. The same value as `amount_invested_usd`. Add it up across rows for what the company raised. |
+| `total_paid_secondary_usd` | number, nullable | Cash the investor paid other holders in secondary purchases (USD). `0` with no secondary purchase; `null` when there are secondary purchases but none has a recorded price. |
+| `total_paid_usd` | number, nullable | Everything the investor paid for its shares (USD): the two fields above, summing the parts that are known (`null` only when both are `null`). It can understate what was paid when a secondary price wasn’t recorded. Don’t add it across rows: shares resold in a secondary would count more than once. |
 | `investment_by_stage_amount_usd` | object | Always the same six buckets: `pre_seed`, `seed`, `series_a`, `series_b`, `series_c_and_beyond`, `other`. Buckets with no investment return `0.0` rather than being omitted. |
 
 An investor row carries either `registration_numbers` (a list, for legal entities, capital allocators, and funds) or `registration_number` (a single string, for people) — never both. Check for whichever key is present rather than assuming one.
@@ -3445,7 +3619,7 @@ Articles are ordered most recent first. This is the one batch endpoint whose row
 
 # Capital Allocators
 
-Last updated: 2 December 2026
+Last updated: 16 December 2026
 
 Capital allocators are the entities that deploy capital — VC firms, private equity firms, family offices, corporate venture arms, sovereign wealth funds, and more.
 
@@ -3651,8 +3825,11 @@ resp = requests.post(
 | `is_open_to_first_time_fund` / `is_open_to_co_investment` / `has_preference_for_balanced_funds` / `has_preference_for_hybrid_funds` / `has_preference_for_special_situation_funds` / `has_preference_for_separate_account` | boolean | `true` |
 | `display_name` / `description` | string | `"Meridian"` |
 | `has_startup_investments` | boolean | `true` — filter only, not returned on rows; see below |
+| `startup_investment_domicile_country_iso_alpha3` | string | `["SGP", "MYS"]` with `in`, or `"SGP"` with `eq` — filter only, not returned on rows; see below |
 
 `has_startup_investments` returns firms whose investments include at least one startup with `true`, and every other firm — including firms with no investments — with `false`. It counts the firm’s own equity investments and those of the legal entities below it, the funds it manages, and the legal entities below those funds. The value must be a JSON boolean with `eq` or `ne`. There is no query-parameter form. See Capital Allocator Filter Fields for an example.
+
+`startup_investment_domicile_country_iso_alpha3` returns firms with at least one startup investment, counted as for `has_startup_investments`, into a startup domiciled in the listed countries. The country is the startup’s, not the firm’s. It takes `in` with a list of ISO alpha-3 codes or `eq` with one, must sit under `all`, `any`, or `not`, and allows one country list per request. See Capital Allocator Filter Fields for an example.
 
 Multi-value preference fields are plural. The name is the plural response field plus `_names` or `_keys` — `preferred_allocation_deal_types_names`, not `preferred_allocation_deal_type_name`. Singular forms return `400 Bad Request`. The one exception is the single-valued `preferred_allocation_type`, which takes `preferred_allocation_type_name` / `preferred_allocation_type_key`.
 
@@ -3864,12 +4041,17 @@ Example response row:
  "shares_sold": 250000.0,
  "shares_currently_held": 1250000.0,
  "total_invested_usd": 7500000.00,
+ "total_paid_primary_usd": 7500000.00,
+ "total_paid_secondary_usd": 0.00,
+ "total_paid_usd": 7500000.00,
  "first_investment_date": "2019-04-30",
  "latest_investment_date": "2022-03-01"
  }
  ]
 }
 ```
+
+Amount fields. `total_paid_primary_usd` is cash paid in primary purchases (USD): what the company received. `total_paid_secondary_usd` is cash paid to other holders in secondary purchases: `0` with no secondary purchase, `null` when there are secondary purchases but none has a recorded price. `total_paid_usd` sums the parts that are known (`null` only when both are `null`), so it can understate what was paid when a secondary price wasn’t recorded. `total_invested_usd` is planned for deprecation, with no date set: use `total_paid_primary_usd`, which returns the same value. See Funds → Portfolio Investments for every field.
 
 ### Query Parameters
 
@@ -4399,7 +4581,7 @@ Example response:
 
 # Funds
 
-Last updated: 28 October 2026
+Last updated: 16 December 2026
 
 Fund profiles represent individual fund vehicles — each managed by one or more capital allocators. This covers venture capital funds, private equity funds, and other structured vehicles.
 
@@ -4962,6 +5144,9 @@ Example response:
  "shares_sold": 0.0,
  "shares_currently_held": 1500000.0,
  "total_invested_usd": 7500000.00,
+ "total_paid_primary_usd": 7500000.00,
+ "total_paid_secondary_usd": 0.00,
+ "total_paid_usd": 7500000.00,
  "first_investment_date": "2019-04-30",
  "latest_investment_date": "2022-03-01"
  }
@@ -4979,7 +5164,10 @@ Example response:
 | `shares_bought_secondary` | number | Shares acquired via secondary purchases |
 | `shares_sold` | number | Shares sold via secondary transactions |
 | `shares_currently_held` | number | Current net shareholding |
-| `total_invested_usd` | number | Total cash invested in USD (primary transactions only) |
+| `total_invested_usd` | number, nullable | Planned for deprecation, no date set. Use `total_paid_primary_usd`, which returns the same value. Total cash invested in USD (primary transactions only) |
+| `total_paid_primary_usd` | number, nullable | Cash paid in primary purchases (USD): what the company received. The same value as `total_invested_usd` |
+| `total_paid_secondary_usd` | number, nullable | Cash paid to other holders in secondary purchases (USD). `0` with no secondary purchase; `null` when there are secondary purchases but none has a recorded price |
+| `total_paid_usd` | number, nullable | Everything paid for the shares (USD): `total_paid_primary_usd` plus `total_paid_secondary_usd`, summing the parts that are known (`null` only when both are `null`). It can understate what was paid when a secondary price wasn’t recorded |
 | `first_investment_date` | date | Date of first investment |
 | `latest_investment_date` | date | Date of most recent investment |
 
@@ -5032,7 +5220,7 @@ Example response:
 
 # Investors
 
-Last updated: 5 October 2026
+Last updated: 16 December 2026
 
 The Investors endpoint is a unified search across every entity that has been a buyer in a transaction — companies, individuals, and shareholder groups — in a single query. Use it when you want investment totals for an investor and don’t know which kind of entity it is.
 
@@ -5081,7 +5269,12 @@ Example response:
  "allocation_type_key": "equity",
  "allocation_type_name": "Equity",
  "total_invested_usd": 87500000.0,
+ "total_paid_primary_usd": 87500000.0,
+ "total_paid_secondary_usd": 4200000.0,
+ "total_paid_usd": 91700000.0,
  "no_of_invested_companies": 47,
+ "first_investment_date": "2014-06-12",
+ "latest_investment_date": "2026-09-30",
  "investments_by_deal_type": {
  "seed": {
  "amount_invested_usd": 12000000.0,
@@ -5109,11 +5302,18 @@ Example response:
 | `investor_type` | string | Base entity type — `legal_entity`, `person`, or `shareholder_group` only. This is a key, not a label: it is stable and safe to join and filter on, and there is no separate `investor_type_key` |
 | `allocation_type_key` | string, nullable | Asset class key: `equity`, `debt`, `allocation_type_commitment`, or `allocation_type_other` |
 | `allocation_type_name` | string, nullable | Asset class display name: `Equity`, `Debt`, `Commitment`, `Other` |
-| `total_invested_usd` | number, nullable | Total primary capital deployed (USD), within whatever country or startup scope the request applies |
-| `no_of_invested_companies` | integer | Distinct companies invested in |
-| `investments_by_deal_type` | object | Breakdown keyed by deal-stage key, each value `{amount_invested_usd, no_of_invested_companies}`. Only stages the investor has actually invested in appear — the object is sparse, so read it with `.get()` rather than assuming a fixed key set |
+| `total_invested_usd` | number, nullable | Planned for deprecation, no date set. Use `total_paid_primary_usd`, which returns the same value. Cash paid in primary purchases (USD), within whatever country or startup scope the request applies. `0` for an investor that only bought in secondaries |
+| `total_paid_primary_usd` | number, nullable | Cash the investor paid in primary purchases (USD): what the companies received. The same value as `total_invested_usd`. Use this to add up what a company raised |
+| `total_paid_secondary_usd` | number, nullable | Cash the investor paid other holders in secondary purchases (USD). `0` with no secondary purchase; `null` when there are secondary purchases but none has a recorded price |
+| `total_paid_usd` | number, nullable | Everything the investor paid for its shares (USD): `total_paid_primary_usd` plus `total_paid_secondary_usd`, summing the parts that are known (`null` only when both are `null`). See the note below |
+| `no_of_invested_companies` | integer | Distinct companies invested in, through a primary or secondary purchase |
+| `first_investment_date` | date string, nullable | Date of the investor’s earliest primary or secondary purchase among the transactions the request’s filters keep |
+| `latest_investment_date` | date string, nullable | Date of the investor’s latest primary or secondary purchase among the transactions the request’s filters keep |
+| `investments_by_deal_type` | object | Breakdown keyed by deal-stage key, each value `{amount_invested_usd, no_of_invested_companies}`. `amount_invested_usd` counts primary purchases only; `no_of_invested_companies` counts primary and secondary purchases. Only stages the investor has actually invested in appear — the object is sparse, so read it with `.get()` rather than assuming a fixed key set |
 
-There are no investment dates on this endpoint. Unlike the per-company `/capital-receivers/{uuid}/investors/` rows, an investor row here carries no `first_investment_date` or `latest_investment_date`. Use `invested_on_from` / `invested_on_to` to filter by date, or call the per-company endpoint when you need the actual dates.
+Secondary purchases count as investments; amounts invested are primary only. An investor that bought only in secondaries is listed with the companies it bought into, its dates, and `total_invested_usd` / `total_paid_primary_usd` of `0`. The `invested_in_stage`, `invested_on_from`, and `invested_on_to` filters still match primary purchases only.
+
+`total_paid_usd` is per investor; don’t add it across investors. Shares resold in a secondary are paid for once by each buyer, so summing it over a company’s investors counts them more than once. Add up `total_paid_primary_usd` for what a company raised. `total_paid_usd` can also understate what an investor paid when a secondary price wasn’t recorded.
 
 The `allocation_type_key` values are not uniformly prefixed: `equity` and `debt` are bare, while commitment and other carry an `allocation_type_` prefix. Match on the exact strings above, or read them from reference data.
 
@@ -5255,7 +5455,7 @@ What `uuid` identifies depends on `investor_type`.
 
 # People
 
-Last updated: 2 December 2026
+Last updated: 16 December 2026
 
 The People resource covers founders, directors, employees, and other individuals linked to companies or funds.
 
@@ -5664,12 +5864,17 @@ Example response:
  "shares_sold": 0.0,
  "shares_currently_held": 500000.0,
  "total_invested_usd": 250000.00,
+ "total_paid_primary_usd": 250000.00,
+ "total_paid_secondary_usd": 0.00,
+ "total_paid_usd": 250000.00,
  "first_investment_date": "2014-01-01",
  "latest_investment_date": "2014-01-01"
  }
  ]
 }
 ```
+
+Amount fields. `total_paid_primary_usd` is cash paid in primary purchases (USD): what the company received. `total_paid_secondary_usd` is cash paid to other holders in secondary purchases: `0` with no secondary purchase, `null` when there are secondary purchases but none has a recorded price. `total_paid_usd` sums the parts that are known (`null` only when both are `null`), so it can understate what was paid when a secondary price wasn’t recorded. `total_invested_usd` is planned for deprecation, with no date set: use `total_paid_primary_usd`, which returns the same value. See Funds → Portfolio Investments for every field.
 
 ### Query Parameters
 
@@ -6109,9 +6314,40 @@ for deal in deals["results"]:
 
 # Changelog
 
-Last updated: 2 December 2026
+Last updated: 16 December 2026
 
 Most recent changes first.
+
+## 2026-12-16
+
+### Investors list counts secondary purchases and returns investment dates
+
+Changes results on `GET` / `POST /v3/partners/investors/`. `no_of_invested_companies` and the `no_of_invested_companies` counts in `investments_by_deal_type` now count secondary purchases as well as primary ones. An investor that bought only in secondaries used to show a count of `0` and now shows the companies it bought into. No row is added, removed, or merged. `total_invested_usd` and the `amount_invested_usd` breakdown still count primary purchases only, and so do the `invested_in_stage`, `invested_on_from`, and `invested_on_to` filters.
+
+Each row also gains `first_investment_date` and `latest_investment_date`, covering both primary and secondary purchases among the transactions your filters keep. See Investors.
+
+### What an investor paid, split by primary and secondary
+
+Five routes gain three fields:
+
+| Field | Value |
+| `total_paid_primary_usd` | Cash paid in primary purchases: what the company received. The same value as the route’s existing primary amount |
+| `total_paid_secondary_usd` | Cash paid to other holders in secondary purchases. `0` with no secondary purchase; `null` when none has a recorded price |
+| `total_paid_usd` | The known parts summed. Don’t add it across investors: shares resold in a secondary would count more than once |
+
+The routes are `GET` / `POST /v3/partners/investors/`, `GET /v3/partners/capital-allocators/{uuid}/investments/`, `GET /v3/partners/funds/{uuid}/investments/`, `GET /v3/partners/people/{uuid}/investments/`, and `GET /v3/partners/capital-receivers/{uuid}/investors/`. Cap table routes are unchanged.
+
+`total_invested_usd` is planned for deprecation, with no date set. It still returns the same value. Switch to `total_paid_primary_usd`, which is identical, on the investors list and the three `investments/` routes. See Investors and Funds → Portfolio Investments.
+
+### Filter investment firms by where their startups are domiciled
+
+`POST /v3/partners/capital-allocators/` accepts `startup_investment_domicile_country_iso_alpha3`. It matches firms with at least one startup investment, counted as for `has_startup_investments`, into a startup domiciled in the listed countries. Use `in` with a list of ISO alpha-3 codes or `eq` with one, under `all`, `any`, or `not`. It only narrows, and leaving it out changes nothing. See Capital Allocator Filter Fields.
+
+## 2026-12-15
+
+### Download the OpenAPI schema
+
+`GET /v3/partners/openapi.json` now returns an OpenAPI 3 schema of every Partner API endpoint, including `POST /v3/token/issue/`. Call it with your access token, like any other Partner API request, and import the file into Postman, Insomnia, or Bruno to get a ready-made collection. The URL always serves the schema for the live API, so download a fresh copy when you start new work. Each download counts toward your rate limit. See OpenAPI Schema.
 
 ## 2026-12-02
 
