@@ -8,6 +8,7 @@ const SCHEMA_PATH = process.argv[2] ?? "openapi/alternatives-partner-api.json";
 const SERVER_PATH = fileURLToPath(new URL("../dist/index.js", import.meta.url));
 const SAMPLE_UUID = "00000000-0000-4000-8000-000000000000";
 const TOKEN_PATH = "/v3/token/issue/";
+const LOCAL_TOOLS = new Set(["submit_feedback"]);
 
 function startStubApi(requests) {
   const server = createServer((request, response) => {
@@ -141,6 +142,9 @@ async function recordToolRequests() {
   try {
     const { tools } = await client.listTools();
     for (const tool of tools) {
+      if (LOCAL_TOOLS.has(tool.name)) {
+        continue;
+      }
       const requestCountBefore = requests.length;
       for (const args of argumentSetsFor(tool.inputSchema)) {
         await client.callTool({ name: tool.name, arguments: args });

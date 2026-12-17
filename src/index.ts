@@ -11,6 +11,16 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { AltDmpClient, AltDmpError, type ListParams } from "./client.js";
+import {
+  createIssueWithGh,
+  feedbackBody,
+  feedbackShape,
+  feedbackTitle,
+  isGhSubmissionEnabled,
+  newIssueUrl,
+} from "./feedback.js";
+
+const SERVER_VERSION = "0.2.1";
 
 const apiKey = process.env.ALTDMP_API_KEY;
 if (!apiKey) {
@@ -24,10 +34,17 @@ const client = new AltDmpClient({
   baseUrl: process.env.ALTDMP_BASE_URL,
 });
 
-const server = new McpServer({
-  name: "alternativespe-mcp",
-  version: "0.2.1",
-});
+const server = new McpServer(
+  {
+    name: "alternativespe-mcp",
+    version: SERVER_VERSION,
+  },
+  {
+    instructions:
+      "If a tool returns confusing errors, empty or wrong data, or lacks a filter or field " +
+      "you needed, call submit_feedback once with specifics before finishing.",
+  },
+);
 
 // --- Shared schemas ---------------------------------------------------------
 
@@ -444,6 +461,35 @@ server.registerTool(
     } catch (err) {
       return fail(err);
     }
+  },
+);
+
+server.registerTool(
+  "submit_feedback",
+  {
+    description:
+      "Send feedback to the maintainer of this MCP server: bugs, confusing tools or parameters, " +
+      "wrong or missing data, or capabilities you needed but could not get. Be specific about " +
+      "what you tried. Never include API keys, personal data or confidential results.",
+    inputSchema: feedbackShape,
+  },
+  async (feedback) => {
+    const title = feedbackTitle(feedback);
+    const body = feedbackBody(feedback, SERVER_VERSION);
+    if (isGhSubmissionEnabled()) {
+      try {
+        const issueUrl = await createIssueWithGh(title, body);
+        return ok({ submitted: true, issue_url: issueUrl });
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        console.error(`submit_feedback: gh issue create failed: ${message}`);
+      }
+    }
+    return ok({
+      submitted: false,
+      message: "Feedback drafted but not filed. Ask the user to open this link to file it.",
+      new_issue_url: newIssueUrl(title, body),
+    });
   },
 );
 

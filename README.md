@@ -40,6 +40,10 @@ Search and detail tools for companies, investors, funds, people and service prov
 
 Access follows your plan: endpoints outside it (e.g. funds, Atlas-only) return `403`. Token exchange, refresh and `429` retries are handled for you.
 
+## Feedback
+
+Agents can report problems with the tools through `submit_feedback`. By default it only returns a pre-filled GitHub issue link for you to open. Set `ALTDMP_FEEDBACK_GH=1` to have it file the issue directly with the [GitHub CLI](https://cli.github.com/), under your `gh` login.
+
 ## Development
 
 ```bash
