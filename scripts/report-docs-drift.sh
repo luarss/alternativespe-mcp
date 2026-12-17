@@ -1,10 +1,26 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-SNAPSHOT_PATH="${SNAPSHOT_PATH:-docs-snapshot/altdmp-docs.md}"
+DRIFT_SOURCE="${DRIFT_SOURCE:-docs}"
+case "$DRIFT_SOURCE" in
+  openapi)
+    SNAPSHOT_PATH="openapi-snapshot/fingerprints.txt"
+    UPSTREAM="The Partner API OpenAPI schema"
+    REVIEW_HINT="Each changed line names an endpoint and the part of it that changed. The schema is only available to API subscribers, so its contents are not shown here. After fetching, compare \`openapi/alternatives-partner-api.json\` with its \`.previous\` copy if you have one, or see the changelog at https://docs.altdmp.io/."
+    ;;
+  docs)
+    SNAPSHOT_PATH="docs-snapshot/altdmp-docs.md"
+    UPSTREAM="The public docs page at https://docs.altdmp.io/"
+    REVIEW_HINT="The OpenAPI schema could not be downloaded, so this run compared the public docs instead. Check the \`ALTDMP_API_KEY\` secret if this persists."
+    ;;
+  *)
+    echo "Unknown DRIFT_SOURCE: ${DRIFT_SOURCE}" >&2
+    exit 1
+    ;;
+esac
 LABEL="${DRIFT_LABEL:-docs-drift}"
 ASSIGNEE="${DRIFT_ASSIGNEE:?DRIFT_ASSIGNEE must be set}"
-ISSUE_TITLE="Upstream API docs changed: review MCP tools"
+ISSUE_TITLE="Upstream API changed: review MCP tools"
 MAX_DIFF_CHARS=55000
 
 open_issue_number() {
@@ -12,7 +28,7 @@ open_issue_number() {
 }
 
 ensure_label() {
-  gh label create "$LABEL" --color D93F0B --description "Upstream docs.altdmp.io changed since the last snapshot" --force >/dev/null
+  gh label create "$LABEL" --color D93F0B --description "Upstream Partner API changed since the last snapshot" --force >/dev/null
 }
 
 build_issue_body() {
@@ -24,11 +40,17 @@ build_issue_body() {
   fi
   cat <<EOF
 <!-- docs-drift-hash: ${snapshot_hash} -->
-The Partner API docs at https://docs.altdmp.io/ no longer match \`${SNAPSHOT_PATH}\`.
+<!-- drift-source: ${DRIFT_SOURCE} -->
+${UPSTREAM} no longer matches \`${SNAPSHOT_PATH}\`.
 
-Review the changes below and update the MCP tools in \`src/\` if endpoints, parameters, filters or response fields changed. Then refresh the snapshot and commit it; this issue closes automatically once the snapshot matches upstream.
+${REVIEW_HINT}
+
+Review the changes below and update the MCP tools in \`src/\` if endpoints, parameters, filters or response fields changed. Then refresh both snapshots and commit them; this issue closes automatically once they match upstream.
 
 \`\`\`sh
+npm run openapi:fetch
+npm run openapi:check
+npm run openapi:snapshot
 npm run docs:snapshot
 \`\`\`
 
@@ -44,10 +66,14 @@ ${diff_text}
 EOF
 }
 
+reported_by_openapi() {
+  gh issue view "$1" --json body --jq .body | grep -F "drift-source: openapi" >/dev/null
+}
+
 close_resolved_issue() {
   local issue_number="$1"
   gh issue close "$issue_number" --reason completed \
-    --comment "The committed docs snapshot matches https://docs.altdmp.io/ again. Closing."
+    --comment "${UPSTREAM} matches \`${SNAPSHOT_PATH}\` again. Closing."
 }
 
 report_drift() {
@@ -71,12 +97,17 @@ report_drift() {
   fi
 
   gh issue edit "$existing_issue" --body-file "$body_file" --add-assignee "$ASSIGNEE"
-  gh issue comment "$existing_issue" --body "The upstream docs changed again (snapshot \`${snapshot_hash}\`). The issue description now shows the latest diff."
+  gh issue comment "$existing_issue" --body "The upstream API changed again (snapshot \`${snapshot_hash}\`). The issue description now shows the latest diff."
 }
 
 main() {
   local existing_issue
   existing_issue="$(open_issue_number)"
+
+  if [ "$DRIFT_SOURCE" = "docs" ] && [ -n "$existing_issue" ] && reported_by_openapi "$existing_issue"; then
+    echo "Issue #${existing_issue} was opened from the OpenAPI schema; leaving it unchanged during the docs fallback."
+    return
+  fi
 
   if git diff --quiet -- "$SNAPSHOT_PATH"; then
     echo "No docs drift detected."

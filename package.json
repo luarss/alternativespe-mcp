@@ -40,7 +40,10 @@
     "typecheck": "tsc --noEmit",
     "prepare": "npm run build",
     "prepublishOnly": "npm run build",
-    "docs:snapshot": "node scripts/snapshot-docs.mjs"
+    "docs:snapshot": "node scripts/snapshot-docs.mjs",
+    "openapi:fetch": "npm run build && node --env-file-if-exists=.env scripts/fetch-openapi.mjs",
+    "openapi:snapshot": "node scripts/snapshot-openapi.mjs",
+    "openapi:check": "npm run build && node scripts/check-openapi-contract.mjs"
   },
   "engines": {
     "node": ">=18"

@@ -1,0 +1,49 @@
+name: OpenAPI contract
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: &contract-paths
+      - src/**
+      - package.json
+      - package-lock.json
+      - scripts/fetch-openapi.mjs
+      - scripts/check-openapi-contract.mjs
+      - .github/workflows/openapi-contract.yml
+  pull_request:
+    paths: *contract-paths
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: "22"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Download the OpenAPI schema
+        id: schema
+        env:
+          ALTDMP_API_KEY: ${{ secrets.ALTDMP_API_KEY }}
+        run: |
+          if [ -z "$ALTDMP_API_KEY" ]; then
+            echo "::warning::ALTDMP_API_KEY is not available, so the contract check was skipped."
+            exit 0
+          fi
+          npm run openapi:fetch
+          echo "downloaded=true" >>"$GITHUB_OUTPUT"
+
+      - name: Check MCP tools against the schema
+        if: steps.schema.outputs.downloaded == 'true'
+        run: npm run openapi:check

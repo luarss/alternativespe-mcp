@@ -6,6 +6,8 @@ dist
 .env
 .env.*
 docs-snapshot
+openapi
+openapi-snapshot
 scripts
 *.log
 .DS_Store
