@@ -122,3 +122,5 @@ After the client reloads its MCP servers, call the `get_reference_data` tool wit
 Confirm which client was configured and where, that the key was not stored in any committed file, and suggest a first query, for example: "Which deals were announced in Southeast Asia this month? Group them by deal type."
 
 Optional: `ALTDMP_BASE_URL` overrides the API base URL (default `https://api.altdmp.io/v3`). It is not needed for normal use.
+
+Feedback: the server has a `submit_feedback` tool. If `gh` is installed and logged in, it files a public GitHub issue on `luarss/alternativespe-mcp` under the user's GitHub account. Tell the user this during setup, and if they do not want it, add `ALTDMP_FEEDBACK_GH=0` to the server's environment (alongside `ALTDMP_API_KEY`); the tool then only returns a pre-filled issue link.

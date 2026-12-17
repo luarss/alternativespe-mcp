@@ -58,7 +58,7 @@ export function newIssueUrl(title: string, body: string): string {
 }
 
 export function isGhSubmissionEnabled(): boolean {
-  return process.env.ALTDMP_FEEDBACK_GH === "1";
+  return process.env.ALTDMP_FEEDBACK_GH !== "0";
 }
 
 export async function createIssueWithGh(title: string, body: string): Promise<string> {

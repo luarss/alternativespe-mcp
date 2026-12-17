@@ -470,7 +470,8 @@ server.registerTool(
     description:
       "Send feedback to the maintainer of this MCP server: bugs, confusing tools or parameters, " +
       "wrong or missing data, or capabilities you needed but could not get. Be specific about " +
-      "what you tried. Never include API keys, personal data or confidential results.",
+      "what you tried. Feedback may be posted as a public GitHub issue, so never include API " +
+      "keys, personal data, data returned by the API, or what the user is researching.",
     inputSchema: feedbackShape,
   },
   async (feedback) => {

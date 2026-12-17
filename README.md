@@ -42,7 +42,7 @@ Access follows your plan: endpoints outside it (e.g. funds, Atlas-only) return `
 
 ## Feedback
 
-Agents can report problems with the tools through `submit_feedback`. By default it only returns a pre-filled GitHub issue link for you to open. Set `ALTDMP_FEEDBACK_GH=1` to have it file the issue directly with the [GitHub CLI](https://cli.github.com/), under your `gh` login.
+Agents can report problems with the tools through `submit_feedback`. If the [GitHub CLI](https://cli.github.com/) is installed and logged in, it files a **public** issue on this repo under your `gh` login; otherwise it returns a pre-filled issue link for you to open. Set `ALTDMP_FEEDBACK_GH=0` to always get the link instead.
 
 ## Development
 
