@@ -18,6 +18,11 @@ case "$DRIFT_SOURCE" in
     exit 1
     ;;
 esac
+case "${CONTRACT_RESULT:-}" in
+  success) CONTRACT_STATUS="The MCP tools still match the live schema." ;;
+  failure) CONTRACT_STATUS="**The MCP tools no longer match the live schema.** The linked run lists the mismatches." ;;
+  *) CONTRACT_STATUS="The MCP tools were not checked against the schema in this run." ;;
+esac
 LABEL="${DRIFT_LABEL:-docs-drift}"
 ASSIGNEE="${DRIFT_ASSIGNEE:?DRIFT_ASSIGNEE must be set}"
 ISSUE_TITLE="Upstream API changed: review MCP tools"
@@ -42,6 +47,8 @@ build_issue_body() {
 <!-- docs-drift-hash: ${snapshot_hash} -->
 <!-- drift-source: ${DRIFT_SOURCE} -->
 ${UPSTREAM} no longer matches \`${SNAPSHOT_PATH}\`.
+
+${CONTRACT_STATUS}
 
 ${REVIEW_HINT}
 
