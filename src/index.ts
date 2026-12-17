@@ -180,10 +180,43 @@ registerDetail(
   "Get a service provider profile by UUID.",
 );
 
-registerList(
+function withSearchCondition(
+  filters: Record<string, unknown> | undefined,
+  search: string | undefined,
+): Record<string, unknown> | undefined {
+  if (!search) return filters;
+  const existingConditions = Array.isArray(filters?.all) ? filters.all : [];
+  return {
+    ...filters,
+    all: [...existingConditions, { op: "contains", field: "search", value: search }],
+  };
+}
+
+server.registerTool(
   "search_investors",
-  "investors/",
-  "Cross-entity investor lookup / discovery across allocators, funds and people.",
+  {
+    description:
+      "Cross-entity investor lookup / discovery across companies, people and shareholder groups. " +
+      'filters supports only a flat "all" list here; "any", "not" and nested groups are rejected.',
+    inputSchema: {
+      ...listShape,
+      search: z.string().optional().describe("Investor name search term."),
+    },
+  },
+  async ({ filters, search, ordering, limit, offset }) => {
+    try {
+      return ok(
+        await client.list("investors/", {
+          filters: withSearchCondition(filters, search),
+          ordering,
+          limit,
+          offset,
+        }),
+      );
+    } catch (err) {
+      return fail(err);
+    }
+  },
 );
 
 // Reference data is a plain GET (enums, countries, industries, themes).
@@ -331,6 +364,8 @@ const batchEndpoints = {
 
 type BatchEndpoint = keyof typeof batchEndpoints;
 
+const sortableBatchEndpoints = new Set<BatchEndpoint>(["capital_receiver_deals"]);
+
 const MAX_BATCH_UUIDS = 1000;
 
 server.registerTool(
@@ -364,7 +399,13 @@ server.registerTool(
         .describe(
           'Extra {"op", "field", "value"} conditions ANDed with the UUID filter.',
         ),
-      ordering: listShape.ordering,
+      ordering: z
+        .string()
+        .optional()
+        .describe(
+          'Field to order by; prefix with "-" for descending. Only supported for ' +
+            "capital_receiver_deals; the other endpoints return a fixed order.",
+        ),
       limit: listShape.limit,
       offset: listShape.offset,
     },
@@ -379,6 +420,9 @@ server.registerTool(
             `Valid: ${entry.parentFields.join(", ")}.`,
         ),
       );
+    }
+    if (ordering && !sortableBatchEndpoints.has(endpoint)) {
+      return fail(new Error(`ordering is not supported for ${endpoint}; its order is fixed.`));
     }
     const allConditions: Record<string, unknown>[] = [];
     if (uuids?.length) {
