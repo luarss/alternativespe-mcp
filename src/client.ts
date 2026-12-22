@@ -9,6 +9,8 @@ export interface AltDmpClientOptions {
   apiKey?: string;
   /** Base URL without a trailing slash, e.g. https://api.altdmp.io/v3 */
   baseUrl?: string;
+  maxRowsPerCall?: number;
+  maxRequestsPerMinute?: number;
 }
 
 interface TokenResponse {
@@ -30,6 +32,10 @@ export type QueryParams = Record<string, string | number | undefined>;
 
 const DEFAULT_BASE_URL = "https://api.altdmp.io/v3";
 
+const RATE_WINDOW_MS = 60_000;
+
+const API_DEFAULT_LIMIT = 20;
+
 /** Refresh the token this many milliseconds before it actually expires. */
 const TOKEN_REFRESH_SKEW_MS = 60_000;
 
@@ -47,6 +53,9 @@ export class AltDmpError extends Error {
 export class AltDmpClient {
   private readonly apiKey: string | undefined;
   private readonly baseUrl: string;
+  readonly maxRowsPerCall: number | undefined;
+  private readonly maxRequestsPerMinute: number | undefined;
+  private recentRequestTimes: number[] = [];
   private token: string | null = null;
   private tokenExpiresAt = 0; // epoch ms
   private tokenRefresh: Promise<string> | null = null;
@@ -54,6 +63,32 @@ export class AltDmpClient {
   constructor(options: AltDmpClientOptions) {
     this.apiKey = options.apiKey;
     this.baseUrl = (options.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, "");
+    this.maxRowsPerCall = options.maxRowsPerCall;
+    this.maxRequestsPerMinute = options.maxRequestsPerMinute;
+  }
+
+  private cappedLimit(limit: number | undefined): number | undefined {
+    if (this.maxRowsPerCall === undefined) return limit;
+    return Math.min(limit ?? API_DEFAULT_LIMIT, this.maxRowsPerCall);
+  }
+
+  private spendRequest(): void {
+    if (this.maxRequestsPerMinute === undefined) return;
+    const now = Date.now();
+    this.recentRequestTimes = this.recentRequestTimes.filter(
+      (sentAt) => now - sentAt < RATE_WINDOW_MS,
+    );
+    if (this.recentRequestTimes.length >= this.maxRequestsPerMinute) {
+      const retryInSeconds = Math.ceil(
+        (this.recentRequestTimes[0] + RATE_WINDOW_MS - now) / 1_000,
+      );
+      throw new AltDmpError(
+        `This server allows ${this.maxRequestsPerMinute} API requests per minute across all ` +
+          `callers, and that budget is spent. Retry in ${retryInSeconds} seconds.`,
+        429,
+      );
+    }
+    this.recentRequestTimes.push(now);
   }
 
   /** Exchange the API key for a bearer token, reusing a cached one when valid. */
@@ -77,6 +112,7 @@ export class AltDmpClient {
           "Obtain credentials from support@alternatives.pe.",
       );
     }
+    this.spendRequest();
     const res = await fetch(`${this.baseUrl}/token/issue/`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -103,8 +139,14 @@ export class AltDmpClient {
    */
   async get(path: string, query: QueryParams = {}): Promise<unknown> {
     const url = new URL(this.partnersUrl(path));
-    for (const [key, value] of Object.entries(query)) {
+    const { limit, ...otherParams } = query;
+    for (const [key, value] of Object.entries(otherParams)) {
       if (value != null && value !== "") url.searchParams.set(key, String(value));
+    }
+    if ("limit" in query) {
+      const requested = limit == null || limit === "" ? undefined : Number(limit);
+      const capped = this.cappedLimit(requested);
+      if (capped !== undefined) url.searchParams.set("limit", String(capped));
     }
     return this.request("GET", url.toString());
   }
@@ -115,7 +157,8 @@ export class AltDmpClient {
    */
   async list(path: string, params: ListParams = {}): Promise<unknown> {
     const url = new URL(this.partnersUrl(path));
-    if (params.limit != null) url.searchParams.set("limit", String(params.limit));
+    const limit = this.cappedLimit(params.limit);
+    if (limit !== undefined) url.searchParams.set("limit", String(limit));
     if (params.offset != null) url.searchParams.set("offset", String(params.offset));
     if (params.search) url.searchParams.set("search", params.search);
     if (params.ordering) url.searchParams.set("ordering", params.ordering);
@@ -135,8 +178,9 @@ export class AltDmpClient {
     body?: unknown,
   ): Promise<unknown> {
     const token = await this.getToken();
-    const send = () =>
-      fetch(url, {
+    const send = () => {
+      this.spendRequest();
+      return fetch(url, {
         method,
         headers: {
           Authorization: `Bearer ${token}`,
@@ -144,6 +188,7 @@ export class AltDmpClient {
         },
         body: body === undefined ? undefined : JSON.stringify(body),
       });
+    };
     let res = await send();
     for (let attempt = 1; res.status === 429 && attempt <= MAX_RATE_LIMIT_RETRIES; attempt++) {
       await res.body?.cancel();
