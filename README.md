@@ -40,6 +40,31 @@ Search and detail tools for companies, investors, funds, people and service prov
 
 Access follows your plan: endpoints outside it (e.g. funds, Atlas-only) return `403`. Token exchange, refresh and `429` retries are handled for you.
 
+## Run over HTTP
+
+The server uses stdio by default. Set `MCP_TRANSPORT=http` to serve [streamable HTTP](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports#streamable-http) for server-side clients:
+
+```bash
+MCP_TRANSPORT=http PORT=8080 ALTDMP_API_KEY=your_api_key_here npx -y alternativespe-mcp
+curl -s localhost:8080/health
+```
+
+The MCP endpoint is `POST /mcp`. It is stateless: the server issues no `Mcp-Session-Id` and answers each request with JSON.
+
+| Variable | Default | Meaning |
+|----------|---------|---------|
+| `MCP_TRANSPORT` | `stdio` | `stdio` or `http` |
+| `HOST` | `127.0.0.1` | Interface to bind. Set `0.0.0.0` in a container. |
+| `PORT` | `8080` | Port to bind |
+| `ALTDMP_MAX_ROWS` | not set | Largest `limit` sent to the API in one call. A larger `limit` is lowered to it, and a call without `limit` gets the API default of 20 or this value, whichever is smaller. |
+| `ALTDMP_MAX_REQUESTS_PER_MINUTE` | not set | Largest number of API requests per rolling minute for the whole process. Calls above it fail with a retry time. |
+
+The two limits also apply on stdio. Use them when several callers share one API key: the API allows 320 requests per minute for each key.
+
+**The HTTP server does not authenticate callers.** Anyone who can reach it can spend your API quota. Keep it on the loopback interface, or put it behind a layer that authenticates each request, such as Cloud Run with `--no-allow-unauthenticated`. On the loopback interface the server rejects requests whose `Host` header is not local.
+
+Each tool call writes one JSON line to stderr: the tool name, the result, the duration, `sub` (the `email` claim of the bearer token, or its `sub` claim if it has no `email`) and `obo` (the `X-On-Behalf-Of` header). The line never contains the tool arguments or the returned data. The server does not verify the token, so `sub` is correct only when the layer in front has verified it. `obo` is supplied by the caller and gives no access.
+
 ## Feedback
 
 Agents can report problems with the tools through `submit_feedback`. If the [GitHub CLI](https://cli.github.com/) is installed and logged in, it files a **public** issue on this repo under your `gh` login; otherwise it returns a pre-filled issue link for you to open. Set `ALTDMP_FEEDBACK_GH=0` to always get the link instead.
