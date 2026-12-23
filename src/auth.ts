@@ -1,10 +1,13 @@
 import { createHash } from "node:crypto";
 import type { IncomingHttpHeaders } from "node:http";
 import { ABSENT, auditSubject, auditEmail, bearerPrincipal } from "./audit.js";
+import { IntrospectionGate } from "./introspection-gate.js";
 import { unverifiedClaims } from "./jwt.js";
 import { secureUrl } from "./secure-url.js";
 
 export type OktaRejectionReason =
+  | "malformed_token"
+  | "introspection_busy"
   | "inactive"
   | "wrong_client"
   | "introspection_unreachable"
@@ -49,6 +52,11 @@ const INTROSPECTION_PATH = "/oauth2/v1/introspect";
 const INTROSPECTION_TIMEOUT_MS = 5_000;
 const CACHE_TTL_MS = 60_000;
 const CACHE_MAX_ENTRIES = 1_000;
+const REFUSAL_CACHE_TTL_MS = 60_000;
+const MAX_INTROSPECTIONS_PER_MINUTE = 60;
+const MAX_CONCURRENT_INTROSPECTIONS = 8;
+const WELL_FORMED_TOKEN = /^[A-Za-z0-9_.-]{1,4096}$/;
+const CACHEABLE_REFUSALS = new Set<RejectionReason>(["inactive", "wrong_client"]);
 
 export function oidcConfigFromEnv(env: NodeJS.ProcessEnv): OidcConfig | undefined {
   const fields = Object.keys(OIDC_VARIABLES) as (keyof OidcConfig)[];
@@ -170,17 +178,40 @@ class IdentityCache {
   }
 }
 
+function isCacheableRefusal(identity: CallerIdentity): boolean {
+  return identity.kind === "rejected" && CACHEABLE_REFUSALS.has(identity.reason);
+}
+
+async function gatedIntrospection(
+  gate: IntrospectionGate,
+  config: OidcConfig,
+  token: string,
+): Promise<IntrospectionResponse | RejectionReason> {
+  if (!gate.tryEnter()) return "introspection_busy";
+  try {
+    return await introspect(config, token);
+  } finally {
+    gate.leave();
+  }
+}
+
 function createOktaCheck(config: OidcConfig): TokenCheck {
-  const cache = new IdentityCache();
+  const acceptedTokens = new IdentityCache();
+  const refusedTokens = new IdentityCache();
+  const gate = new IntrospectionGate(MAX_INTROSPECTIONS_PER_MINUTE, MAX_CONCURRENT_INTROSPECTIONS);
   return async (token) => {
     const cacheKey = tokenDigest(token);
-    const cachedIdentity = cache.get(cacheKey);
+    const cachedIdentity = acceptedTokens.get(cacheKey) ?? refusedTokens.get(cacheKey);
     if (cachedIdentity) return cachedIdentity;
     const checkedAtMs = Date.now();
-    const introspection = await introspect(config, token);
+    const introspection = await gatedIntrospection(gate, config, token);
     if (typeof introspection === "string") return rejected(401, introspection);
     const identity = identityFromIntrospection(introspection, config);
-    if (identity.kind === "user") cache.set(cacheKey, identity, cacheExpiry(introspection, checkedAtMs));
+    if (identity.kind === "user") {
+      acceptedTokens.set(cacheKey, identity, cacheExpiry(introspection, checkedAtMs));
+    } else if (isCacheableRefusal(identity)) {
+      refusedTokens.set(cacheKey, identity, checkedAtMs + REFUSAL_CACHE_TTL_MS);
+    }
     return identity;
   };
 }
@@ -204,6 +235,7 @@ export function createBearerAuthenticator(config: BearerAuthConfig): CallerAuthe
   return async (headers) => {
     const token = bearerToken(headers.authorization);
     if (!token) return rejected(401, "missing_token");
+    if (!WELL_FORMED_TOKEN.test(token)) return rejected(401, "malformed_token");
     if (hasGoogleIssuer(token)) return googleCaller(headers, config.trustCloudRunIam);
     return checkUserToken(token);
   };
