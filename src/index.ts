@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { createOktaAuthenticator, oidcConfigFromEnv } from "./auth.js";
 import { AltDmpClient } from "./client.js";
 import { startHttpServer } from "./http.js";
 import { buildServer } from "./server.js";
@@ -46,14 +47,17 @@ async function main() {
     return;
   }
 
+  const oidcConfig = oidcConfigFromEnv(process.env);
   const host = process.env.HOST ?? DEFAULT_HTTP_HOST;
   const port = positiveIntegerFromEnv("PORT") ?? DEFAULT_HTTP_PORT;
   await startHttpServer({
     host,
     port,
     buildServer: (onToolCall) => buildServer(client, { onToolCall }),
+    authenticate: oidcConfig ? createOktaAuthenticator(oidcConfig) : undefined,
   });
   console.error(`alternativespe-mcp server running on http://${host}:${port}/mcp`);
+  if (oidcConfig) console.error(`Checking non-Google bearer tokens with ${oidcConfig.issuer}`);
 }
 
 main().catch((err) => {

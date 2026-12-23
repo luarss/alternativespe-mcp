@@ -61,9 +61,34 @@ The MCP endpoint is `POST /mcp`. It is stateless: the server issues no `Mcp-Sess
 
 The two limits also apply on stdio. Use them when several callers share one API key: the API allows 320 requests per minute for each key.
 
-**The HTTP server does not authenticate callers.** Anyone who can reach it can spend your API quota. Keep it on the loopback interface, or put it behind a layer that authenticates each request, such as Cloud Run with `--no-allow-unauthenticated`. On the loopback interface the server rejects requests whose `Host` header is not local.
+**Without the `ALTDMP_OIDC_*` variables, the HTTP server does not authenticate callers.** Anyone who can reach it can spend your API quota. Keep it on the loopback interface, or put it behind a layer that authenticates each request, such as Cloud Run with `--no-allow-unauthenticated`. On the loopback interface the server rejects requests whose `Host` header is not local.
 
-Each tool call writes one JSON line to stderr: the tool name, the result, the duration, `sub` (the `email` claim of the bearer token, or its `sub` claim if it has no `email`) and `obo` (the `X-On-Behalf-Of` header). The line never contains the tool arguments or the returned data. The server does not verify the token, so `sub` is correct only when the layer in front has verified it. `obo` is supplied by the caller and gives no access.
+Each tool call writes one JSON line to stderr: the tool name, the result, the duration, `sub` and `obo`. For a service caller, `sub` is the `email` claim of the bearer token (or its `sub` claim if it has no `email`) and `obo` is the `X-On-Behalf-Of` header. The line never contains the tool arguments or the returned data. The server does not verify a service caller's token, so `sub` is correct only when the layer in front has verified it. `obo` is supplied by the caller and gives no access.
+
+### Check user tokens with Okta
+
+Set these three variables to make the server check end-user tokens, for example the Okta access token that Gemini Enterprise sends in `Authorization`:
+
+| Variable | Meaning |
+|----------|---------|
+| `ALTDMP_OIDC_ISSUER` | Okta org URL, such as `https://example.okta.com`. Must be `https` (`http` only for a loopback host). |
+| `ALTDMP_OIDC_CLIENT_ID` | Client ID of the Okta app that issues the tokens. Tokens issued to another client are refused. |
+| `ALTDMP_OIDC_CLIENT_SECRET` | Client secret of that app, used to call introspection. |
+
+Set all three or none. If only some are set, the server exits at start-up and names the missing ones. With none set, the server behaves as described above.
+
+With all three set, the server sorts each `POST /mcp` request by its `Authorization: Bearer` token:
+
+- **Service caller**: the token is a JWT whose `iss` claim is `https://accounts.google.com` or `accounts.google.com`, and the request has no `X-Serverless-Authorization` header. The server trusts the layer in front (Cloud Run IAM) to have verified it, never sends it to Okta, and logs it as above.
+- **User**: any other token. The server checks it with Okta token introspection (`POST <issuer>/oauth2/v1/introspect`, HTTP Basic with the client ID and secret, 5 s timeout). An active token issued to `ALTDMP_OIDC_CLIENT_ID` is accepted. The audit line has `sub` set to the Okta `username` (or the token's `sub` if `username` is empty) and `obo` set to `-`: `X-On-Behalf-Of` is ignored. The result is kept in memory for at most 60 seconds and never past the token's `exp`, so repeated calls with the same token do not call Okta each time.
+
+| Case | Status |
+|------|--------|
+| No bearer token | `401` with `WWW-Authenticate: Bearer error="invalid_token"` |
+| Token inactive, or Okta unreachable, slow or failing | `401` with `WWW-Authenticate: Bearer error="invalid_token"` |
+| Token active but issued to another client | `403` |
+
+Each refusal writes a `WARNING` line `bearer token rejected: <reason>`, where the reason is one of `missing_token`, `inactive`, `wrong_client`, `introspection_unreachable` or `introspection_error`. The token itself is never logged. `GET /health` needs no token.
 
 ## Feedback
 
