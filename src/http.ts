@@ -104,12 +104,19 @@ async function identifyCaller(
   return options.authenticate(request.headers);
 }
 
+class BodyTooLargeError extends Error {
+  constructor() {
+    super("Request body is too large.");
+    this.name = "BodyTooLargeError";
+  }
+}
+
 async function readJsonBody(request: IncomingMessage): Promise<unknown> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of request) {
     size += chunk.length;
-    if (size > MAX_BODY_BYTES) throw new Error("Request body is too large.");
+    if (size > MAX_BODY_BYTES) throw new BodyTooLargeError();
     chunks.push(chunk);
   }
   return JSON.parse(Buffer.concat(chunks).toString("utf8"));
@@ -141,7 +148,9 @@ async function handleMcpPost(
   try {
     body = await readJsonBody(request);
   } catch (err) {
-    sendRpcError(response, 400, err instanceof Error ? err.message : "Invalid request body.");
+    const closeConnection: Record<string, string> =
+      err instanceof BodyTooLargeError ? { Connection: "close" } : {};
+    sendRpcError(response, 400, err instanceof Error ? err.message : "Invalid request body.", closeConnection);
     return;
   }
   if (Array.isArray(body)) {

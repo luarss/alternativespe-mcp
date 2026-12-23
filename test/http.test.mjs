@@ -259,5 +259,8 @@ test("accepts a batch_related call with 1000 UUIDs and refuses a body above 64 K
   assert.deepEqual(upstreamRequests.map((request) => request.path), ["/v3/partners/people/roles/"]);
   const oversized = await postRpc(port, JSON.stringify({ padding: "x".repeat(65_536) }));
   assert.equal(oversized.status, 400);
+  assert.equal(oversized.headers.get("connection"), "close");
   assert.match(await oversized.text(), /too large/);
+  const next = await fetch(`http://127.0.0.1:${port}/health`);
+  assert.equal(next.status, 200);
 });
