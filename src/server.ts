@@ -8,7 +8,16 @@
 
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { AltDmpClient, AltDmpError, type ListParams } from "./client.js";
+import {
+  AltDmpClient,
+  AltDmpError,
+  type ListParams,
+  partnersPath,
+  type QueryParams,
+  type RequestScope,
+  type VendorFailure,
+  VendorRequestError,
+} from "./client.js";
 import {
   createIssueWithGh,
   feedbackBody,
@@ -17,47 +26,97 @@ import {
   isGhSubmissionEnabled,
   newIssueUrl,
 } from "./feedback.js";
+import type { RateBudget } from "./rate-budget.js";
 
 export const SERVER_NAME = "alternativespe-mcp";
 export const SERVER_VERSION = "0.2.1";
+
+const NOT_A_LIST = "-";
+
+export type RowCount = number | typeof NOT_A_LIST;
 
 export interface ToolCallEvent {
   tool: string;
   ok: boolean;
   durationMs: number;
+  rows: RowCount;
+  vendorFailure?: VendorFailure;
+}
+
+type ToolResult = {
+  content: { type: "text"; text: string }[];
+  isError?: boolean;
+};
+
+interface ToolReply {
+  result: ToolResult;
+  rows: RowCount;
+  vendorFailure?: VendorFailure;
 }
 
 export interface BuildServerOptions {
   onToolCall?: (event: ToolCallEvent) => void;
+  callerBudget?: RateBudget;
+  offerFeedback?: boolean;
+}
+
+interface ScopedApi {
+  get(path: string, query?: QueryParams): Promise<unknown>;
+  list(path: string, params?: ListParams): Promise<unknown>;
+}
+
+function scopedApi(client: AltDmpClient, scope: RequestScope): ScopedApi {
+  return {
+    get: (path, query) => client.get(path, query, scope),
+    list: (path, params) => client.list(path, params, scope),
+  };
 }
 
 const FEEDBACK_INSTRUCTIONS =
   "If a tool returns confusing errors, empty or wrong data, or lacks a filter or field " +
   "you needed, call submit_feedback once with specifics before finishing.";
 
-function serverInstructions(maxRowsPerCall: number | undefined): string {
-  if (maxRowsPerCall === undefined) return FEEDBACK_INSTRUCTIONS;
-  return (
-    `This server returns at most ${maxRowsPerCall} rows per call: a larger limit is lowered ` +
-    `to ${maxRowsPerCall}. Use offset to read more rows. ` +
-    FEEDBACK_INSTRUCTIONS
-  );
+function rowCount(data: unknown): RowCount {
+  if (Array.isArray(data)) return data.length;
+  if (typeof data !== "object" || data === null) return NOT_A_LIST;
+  const results = (data as { results?: unknown }).results;
+  return Array.isArray(results) ? results.length : NOT_A_LIST;
+}
+
+function serverInstructions(maxRowsPerCall: number | undefined, offerFeedback: boolean): string | undefined {
+  const rowCapNote =
+    maxRowsPerCall === undefined
+      ? ""
+      : `This server returns at most ${maxRowsPerCall} rows per call: a larger limit is lowered ` +
+        `to ${maxRowsPerCall}. Use offset to read more rows.`;
+  const instructions = [rowCapNote, offerFeedback ? FEEDBACK_INSTRUCTIONS : ""]
+    .filter((part) => part !== "")
+    .join(" ");
+  return instructions === "" ? undefined : instructions;
 }
 
 export function buildServer(client: AltDmpClient, options: BuildServerOptions = {}): McpServer {
+  const offerFeedback = options.offerFeedback ?? true;
   const server = new McpServer(
     { name: SERVER_NAME, version: SERVER_VERSION },
-    { instructions: serverInstructions(client.maxRowsPerCall) },
+    { instructions: serverInstructions(client.maxRowsPerCall, offerFeedback) },
   );
+  const api = scopedApi(client, { callerBudget: options.callerBudget });
 
   function logged<Args>(
     tool: string,
-    handler: (args: Args) => Promise<ToolResult>,
+    handler: (args: Args) => Promise<ToolReply>,
   ): (args: Args) => Promise<ToolResult> {
     return async (args) => {
       const startedAt = Date.now();
-      const result = await handler(args);
-      options.onToolCall?.({ tool, ok: !result.isError, durationMs: Date.now() - startedAt });
+      const { result, rows, vendorFailure } = await handler(args);
+      options.onToolCall?.({
+        tool,
+        ok: !result.isError,
+        durationMs: Date.now() - startedAt,
+        rows,
+        vendorFailure,
+      });
       return result;
     };
   }
@@ -90,30 +149,29 @@ export function buildServer(client: AltDmpClient, options: BuildServerOptions = 
   };
 
   const uuidShape = {
-    uuid: z.string().describe("The entity UUID (profile UUID from a list result)."),
+    uuid: z.string().uuid().describe("The entity UUID (profile UUID from a list result)."),
   };
 
   // --- Helpers ----------------------------------------------------------------
 
-  type ToolResult = {
-    content: { type: "text"; text: string }[];
-    isError?: boolean;
-  };
-
-  function ok(data: unknown): ToolResult {
-    return { content: [{ type: "text", text: JSON.stringify(data, null, 2) }] };
+  function ok(data: unknown): ToolReply {
+    return {
+      result: { content: [{ type: "text", text: JSON.stringify(data, null, 2) }] },
+      rows: rowCount(data),
+    };
   }
 
-  function fail(err: unknown): ToolResult {
-    if (err instanceof AltDmpError) {
-      const detail = err.body ? `\n${JSON.stringify(err.body, null, 2)}` : "";
-      return {
-        content: [{ type: "text", text: `${err.message}${detail}` }],
-        isError: true,
-      };
+  function failure(text: string): ToolReply {
+    return { result: { content: [{ type: "text", text }], isError: true }, rows: NOT_A_LIST };
+  }
+
+  function fail(err: unknown): ToolReply {
+    if (err instanceof VendorRequestError) {
+      return { ...failure(err.message), vendorFailure: err.failure };
     }
+    if (err instanceof AltDmpError) return failure(err.message);
     const message = err instanceof Error ? err.message : String(err);
-    return { content: [{ type: "text", text: `Error: ${message}` }], isError: true };
+    return failure(`Error: ${message}`);
   }
 
   function toListParams(args: Record<string, unknown>): ListParams {
@@ -133,7 +191,7 @@ export function buildServer(client: AltDmpClient, options: BuildServerOptions = 
       { description, inputSchema: listShape },
       logged(name, async (args) => {
         try {
-          return ok(await client.list(path, toListParams(args)));
+          return ok(await api.list(path, toListParams(args)));
         } catch (err) {
           return fail(err);
         }
@@ -148,7 +206,7 @@ export function buildServer(client: AltDmpClient, options: BuildServerOptions = 
       { description, inputSchema: uuidShape },
       logged(name, async ({ uuid }) => {
         try {
-          return ok(await client.get(`${path}/${uuid}/`));
+          return ok(await api.get(partnersPath(path, uuid)));
         } catch (err) {
           return fail(err);
         }
@@ -239,7 +297,7 @@ export function buildServer(client: AltDmpClient, options: BuildServerOptions = 
     logged("search_investors", async ({ filters, search, ordering, limit, offset }) => {
       try {
         return ok(
-          await client.list("investors/", {
+          await api.list("investors/", {
             filters: withSearchCondition(filters, search),
             ordering,
             limit,
@@ -275,7 +333,7 @@ export function buildServer(client: AltDmpClient, options: BuildServerOptions = 
     },
     logged("get_reference_data", async ({ type, enum_categories }) => {
       try {
-        return ok(await client.get("reference-data/", { type, enum_categories }));
+        return ok(await api.get("reference-data/", { type, enum_categories }));
       } catch (err) {
         return fail(err);
       }
@@ -344,15 +402,15 @@ export function buildServer(client: AltDmpClient, options: BuildServerOptions = 
           ),
         );
       }
-      const path = `${entry.path}/${uuid}/${resource}/`;
       try {
+        const path = partnersPath(entry.path, uuid, resource);
         if (filters) {
           if (!filterableRelatedResources.has(`${entity}/${resource}`)) {
             return fail(new Error(`filters is not supported for ${entity} ${resource}.`));
           }
-          return ok(await client.list(path, { filters, limit, offset }));
+          return ok(await api.list(path, { filters, limit, offset }));
         }
-        return ok(await client.get(path, { limit, offset }));
+        return ok(await api.get(path, { limit, offset }));
       } catch (err) {
         return fail(err);
       }
@@ -400,6 +458,7 @@ export function buildServer(client: AltDmpClient, options: BuildServerOptions = 
   const sortableBatchEndpoints = new Set<BatchEndpoint>(["capital_receiver_deals"]);
 
   const MAX_BATCH_UUIDS = 1000;
+  const MARKET_WIDE_BATCH_ENDPOINT: BatchEndpoint = "capital_receiver_deals";
 
   server.registerTool(
     "batch_related",
@@ -408,17 +467,21 @@ export function buildServer(client: AltDmpClient, options: BuildServerOptions = 
         "Fetch related data for many entities in one request (up to 1000 UUIDs). " +
         "Endpoints: capital_receiver_financials, capital_receiver_deals, capital_receiver_news, " +
         "capital_receiver_deal_share_types, capital_allocator_aum, fund_performance (Atlas only), " +
-        "people_roles. capital_receiver_deals may omit uuids for a market-wide query if " +
-        'conditions include a date lower bound, e.g. {"op": "gte", "field": "date", "value": "2025-01-01"}.',
+        "people_roles. uuids is required for every endpoint except capital_receiver_deals, which " +
+        "may omit uuids for a market-wide query if conditions include a date lower bound, e.g. " +
+        '{"op": "gte", "field": "date", "value": "2025-01-01"}.',
       inputSchema: {
         endpoint: z
           .enum(Object.keys(batchEndpoints) as [BatchEndpoint, ...BatchEndpoint[]])
           .describe("Batch endpoint to call."),
         uuids: z
-          .array(z.string())
+          .array(z.string().uuid())
           .max(MAX_BATCH_UUIDS)
           .optional()
-          .describe("Parent entity UUIDs to fetch related data for."),
+          .describe(
+            "Parent entity UUIDs to fetch related data for. Required (at least one) for every " +
+              "endpoint except capital_receiver_deals, which may omit them for a market-wide query.",
+          ),
         parent_field: z
           .string()
           .optional()
@@ -454,11 +517,15 @@ export function buildServer(client: AltDmpClient, options: BuildServerOptions = 
           ),
         );
       }
+      const hasUuids = uuids !== undefined && uuids.length > 0;
+      if (!hasUuids && endpoint !== MARKET_WIDE_BATCH_ENDPOINT) {
+        return fail(new Error(`${endpoint} needs at least one UUID in uuids.`));
+      }
       if (ordering && !sortableBatchEndpoints.has(endpoint)) {
         return fail(new Error(`ordering is not supported for ${endpoint}; its order is fixed.`));
       }
       const allConditions: Record<string, unknown>[] = [];
-      if (uuids?.length) {
+      if (hasUuids) {
         allConditions.push({ op: "in", field: parentField, value: uuids });
       }
       allConditions.push(...(conditions ?? []));
@@ -467,7 +534,7 @@ export function buildServer(client: AltDmpClient, options: BuildServerOptions = 
       }
       try {
         return ok(
-          await client.list(entry.path, {
+          await api.list(entry.path, {
             filters: { all: allConditions },
             ordering,
             limit,
@@ -480,35 +547,39 @@ export function buildServer(client: AltDmpClient, options: BuildServerOptions = 
     }),
   );
 
-  server.registerTool(
-    "submit_feedback",
-    {
-      description:
-        "Send feedback to the maintainer of this MCP server: bugs, confusing tools or parameters, " +
-        "wrong or missing data, or capabilities you needed but could not get. Be specific about " +
-        "what you tried. Feedback may be posted as a public GitHub issue, so never include API " +
-        "keys, personal data, data returned by the API, or what the user is researching.",
-      inputSchema: feedbackShape,
-    },
-    logged("submit_feedback", async (feedback) => {
-      const title = feedbackTitle(feedback);
-      const body = feedbackBody(feedback, SERVER_VERSION);
-      if (isGhSubmissionEnabled()) {
-        try {
-          const issueUrl = await createIssueWithGh(title, body);
-          return ok({ submitted: true, issue_url: issueUrl });
-        } catch (err) {
-          const message = err instanceof Error ? err.message : String(err);
-          console.error(`submit_feedback: gh issue create failed: ${message}`);
+  if (offerFeedback) registerFeedbackTool();
+
+  function registerFeedbackTool(): void {
+    server.registerTool(
+      "submit_feedback",
+      {
+        description:
+          "Send feedback to the maintainer of this MCP server: bugs, confusing tools or parameters, " +
+          "wrong or missing data, or capabilities you needed but could not get. Be specific about " +
+          "what you tried. Feedback may be posted as a public GitHub issue, so never include API " +
+          "keys, personal data, data returned by the API, or what the user is researching.",
+        inputSchema: feedbackShape,
+      },
+      logged("submit_feedback", async (feedback) => {
+        const title = feedbackTitle(feedback);
+        const body = feedbackBody(feedback, SERVER_VERSION);
+        if (isGhSubmissionEnabled()) {
+          try {
+            const issueUrl = await createIssueWithGh(title, body);
+            return ok({ submitted: true, issue_url: issueUrl });
+          } catch (err) {
+            const message = err instanceof Error ? err.message : String(err);
+            console.error(`submit_feedback: gh issue create failed: ${message}`);
+          }
         }
-      }
-      return ok({
-        submitted: false,
-        message: "Feedback drafted but not filed. Ask the user to open this link to file it.",
-        new_issue_url: newIssueUrl(title, body),
-      });
-    }),
-  );
+        return ok({
+          submitted: false,
+          message: "Feedback drafted but not filed. Ask the user to open this link to file it.",
+          new_issue_url: newIssueUrl(title, body),
+        });
+      }),
+    );
+  }
 
   return server;
 }

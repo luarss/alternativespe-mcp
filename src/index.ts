@@ -1,13 +1,20 @@
 #!/usr/bin/env node
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { createBearerAuthenticator } from "./auth.js";
-import { type HttpAuthConfig, httpAuthConfigFromEnv } from "./auth-config.js";
+import {
+  authModeLine,
+  type HttpAuthConfig,
+  httpAuthConfigFromEnv,
+  refuseUnauthenticatedPublicHost,
+} from "./auth-config.js";
 import { AltDmpClient } from "./client.js";
 import { startHttpServer } from "./http.js";
-import { buildServer } from "./server.js";
+import { PrincipalBudgets } from "./rate-budget.js";
+import { buildServer, type ToolCallEvent } from "./server.js";
 
 const DEFAULT_HTTP_PORT = 8080;
 const DEFAULT_HTTP_HOST = "127.0.0.1";
+const DEFAULT_MAX_REQUESTS_PER_MINUTE_PER_USER = 30;
 
 function positiveIntegerFromEnv(name: string): number | undefined {
   const raw = process.env[name];
@@ -27,16 +34,21 @@ function transportFromEnv(): "stdio" | "http" {
   return transport;
 }
 
-function reportAuthConfig(config: HttpAuthConfig): void {
-  console.error(`Checking non-Google bearer tokens with ${config.oidc.issuer}`);
+function logVendorFailure(event: ToolCallEvent): void {
+  if (!event.vendorFailure) return;
   console.error(
-    config.serviceTokens
-      ? `Verifying Google service tokens for audience ${config.serviceTokens.audience}`
-      : "Refusing Google service tokens: ALTDMP_SERVICE_AUDIENCE and ALTDMP_SERVICE_CALLERS are not set",
+    JSON.stringify({ severity: "WARNING", message: "vendor_error", tool: event.tool, vendor_error: event.vendorFailure }),
   );
-  if (config.protectedResource) {
-    console.error(`Publishing OAuth resource metadata for ${config.protectedResource.resource}`);
+}
+
+function reportAuthConfig(config: HttpAuthConfig | undefined): void {
+  if (!config) {
+    console.error(
+      "Warning: ALTDMP_OIDC_* is not set. Callers are not authenticated; " +
+        "this is only allowed on a loopback HOST for local development.",
+    );
   }
+  console.error(authModeLine(config));
 }
 
 async function main() {
@@ -55,23 +67,29 @@ async function main() {
   });
 
   if (transport === "stdio") {
-    await buildServer(client).connect(new StdioServerTransport());
+    await buildServer(client, { onToolCall: logVendorFailure }).connect(new StdioServerTransport());
     console.error("alternativespe-mcp server running on stdio");
     return;
   }
 
   const authConfig = httpAuthConfigFromEnv(process.env);
   const host = process.env.HOST ?? DEFAULT_HTTP_HOST;
+  refuseUnauthenticatedPublicHost(host, authConfig);
+  reportAuthConfig(authConfig);
   const port = positiveIntegerFromEnv("PORT") ?? DEFAULT_HTTP_PORT;
   await startHttpServer({
     host,
     port,
-    buildServer: (onToolCall) => buildServer(client, { onToolCall }),
+    buildServer: (serverOptions) => buildServer(client, serverOptions),
+    userBudgets: new PrincipalBudgets(
+      positiveIntegerFromEnv("ALTDMP_MAX_REQUESTS_PER_MINUTE_PER_USER") ??
+        DEFAULT_MAX_REQUESTS_PER_MINUTE_PER_USER,
+    ),
     authenticate: authConfig ? createBearerAuthenticator(authConfig) : undefined,
     protectedResource: authConfig?.protectedResource,
+    connectorKey: authConfig?.connectorKey,
   });
   console.error(`alternativespe-mcp server running on http://${host}:${port}/mcp`);
-  if (authConfig) reportAuthConfig(authConfig);
 }
 
 main().catch((err) => {

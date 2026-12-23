@@ -1,6 +1,6 @@
-import { spawnSync } from "node:child_process";
-import { generateKeyPairSync, sign } from "node:crypto";
+import { spawn, spawnSync } from "node:child_process";
 import { createServer } from "node:http";
+import net from "node:net";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -14,10 +14,19 @@ export const ACTIVE_TOKEN = "okta-active-token";
 export const OTHER_CLIENT_TOKEN = "okta-other-client-token";
 export const INACTIVE_TOKEN = "okta-inactive-token";
 export const CACHED_TOKEN = "okta-cached-token";
-export const SERVICE_AUDIENCE = "https://mcp.example.com";
+export const OTHER_USER_TOKEN = "okta-other-user-token";
+export const NOT_USER_ACCESS_TOKENS = {
+  "okta-id-token": { token_type: undefined },
+  "okta-refresh-token": { token_type: "refresh_token" },
+  "okta-service-app-token": { uid: undefined },
+  "okta-empty-uid-token": { uid: "" },
+  "okta-number-uid-token": { uid: 7 },
+};
 export const SERVICE_CALLER = "caller@example.iam.gserviceaccount.com";
-export const SIGNING_KEY_ID = "test-key-1";
+export const CONNECTOR_KEY = "test-connector-key-0123456789";
 const ENTRY_POINT = fileURLToPath(new URL("../dist/index.js", import.meta.url));
+const RAW_REQUEST_TIMEOUT_MS = 2_000;
+const ENTRY_POINT_TIMEOUT_MS = 10_000;
 const LIST_TOOLS = { jsonrpc: "2.0", id: 1, method: "tools/list" };
 
 function base64urlJson(value) {
@@ -49,15 +58,22 @@ function readBody(request) {
 
 function introspectionAnswer(token) {
   const expiry = Math.floor(Date.now() / 1000) + 3600;
-  const activeFor = (clientId) => ({
+  const activeFor = (clientId, overrides = {}) => ({
     active: true,
+    token_type: "Bearer",
     client_id: clientId,
     username: "user@example.com",
-    sub: "00u000000000000000",
+    sub: "user@example.com",
+    uid: "00u000000000000000",
     exp: expiry,
+    ...overrides,
   });
   if (token === ACTIVE_TOKEN || token === CACHED_TOKEN) return activeFor(CLIENT_ID);
   if (token === OTHER_CLIENT_TOKEN) return activeFor("another-client");
+  if (token === OTHER_USER_TOKEN) {
+    return activeFor(CLIENT_ID, { username: "other@example.com", uid: "00u000000000000001" });
+  }
+  if (token in NOT_USER_ACCESS_TOKENS) return activeFor(CLIENT_ID, NOT_USER_ACCESS_TOKENS[token]);
   return { active: false };
 }
 
@@ -85,60 +101,12 @@ export function oidcConfig(oktaServer) {
   };
 }
 
-export function serviceTokenConfig() {
-  return { audience: SERVICE_AUDIENCE, callers: new Set([SERVICE_CALLER]) };
-}
-
-export function generateSigningKey(kid = SIGNING_KEY_ID) {
-  const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
-  return {
-    kid,
-    privateKey,
-    publicKey,
-    jwk: { ...publicKey.export({ format: "jwk" }), kid, alg: "RS256", use: "sig" },
-  };
-}
-
-export function startFakeGoogleCerts(certs) {
-  return listen(
-    createServer((request, response) => {
-      request.resume();
-      certs.requests += 1;
-      if (certs.status !== 200) {
-        response.writeHead(certs.status);
-        response.end();
-        return;
-      }
-      const headers = { "Content-Type": "application/json" };
-      if (certs.cacheControl) headers["Cache-Control"] = certs.cacheControl;
-      response.writeHead(200, headers);
-      response.end(JSON.stringify({ keys: certs.keys.map((signingKey) => signingKey.jwk) }));
-    }),
-  );
-}
-
-export function certsUrl(certsServer) {
-  return `http://127.0.0.1:${certsServer.address().port}/oauth2/v3/certs`;
-}
-
-export function signedToken(claims, signingKey, header = {}) {
-  const signingInput = `${base64urlJson({ alg: "RS256", kid: signingKey.kid, typ: "JWT", ...header })}.${base64urlJson(claims)}`;
-  const signature = sign("RSA-SHA256", Buffer.from(signingInput), signingKey.privateKey);
-  return `${signingInput}.${signature.toString("base64url")}`;
-}
-
-export function serviceClaims(overrides = {}, nowMs = Date.now()) {
-  const nowSeconds = Math.floor(nowMs / 1000);
-  return {
+export function googleIdToken(claims = {}) {
+  return `${base64urlJson({ alg: "RS256", kid: "k" })}.${base64urlJson({
     iss: "https://accounts.google.com",
-    aud: SERVICE_AUDIENCE,
-    sub: "107000000000000000001",
     email: SERVICE_CALLER,
-    email_verified: true,
-    iat: nowSeconds,
-    exp: nowSeconds + 3600,
-    ...overrides,
-  };
+    ...claims,
+  })}.SIGNATURE_REMOVED_BY_GOOGLE`;
 }
 
 export function bearer(token) {
@@ -161,19 +129,33 @@ function startStubApi() {
   );
 }
 
-export async function startMcp({ authenticate, logEntries, protectedResource }) {
+export function startMcpWithClient(
+  altDmpClient,
+  logEntries,
+  { authenticate, protectedResource, connectorKey, userBudgets } = {},
+) {
+  return startHttpServer({
+    host: "127.0.0.1",
+    port: 0,
+    buildServer: (serverOptions) => buildServer(altDmpClient, serverOptions),
+    userBudgets,
+    log: (entry) => logEntries.push(entry),
+    authenticate,
+    protectedResource,
+    connectorKey,
+  });
+}
+
+export async function startMcp({ authenticate, logEntries, protectedResource, connectorKey }) {
   const stubApi = await startStubApi();
   const altDmpClient = new AltDmpClient({
     apiKey: "stub",
     baseUrl: `http://127.0.0.1:${stubApi.address().port}/v3`,
   });
-  const mcpServer = await startHttpServer({
-    host: "127.0.0.1",
-    port: 0,
-    buildServer: (onToolCall) => buildServer(altDmpClient, { onToolCall }),
-    log: (entry) => logEntries.push(entry),
+  const mcpServer = await startMcpWithClient(altDmpClient, logEntries, {
     authenticate,
     protectedResource,
+    connectorKey,
   });
   mcpServer.on("close", () => stubApi.close());
   return mcpServer;
@@ -212,5 +194,40 @@ export function startEntryPoint(env) {
     env: { PATH: process.env.PATH, MCP_TRANSPORT: "http", HOST: "127.0.0.1", ...env },
     encoding: "utf8",
     timeout: 10_000,
+  });
+}
+
+export function sendRawRequestLine(port, requestTarget) {
+  return new Promise((resolve) => {
+    const socket = net.connect(port, "127.0.0.1", () =>
+      socket.write(`GET ${requestTarget} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n`),
+    );
+    socket.setTimeout(RAW_REQUEST_TIMEOUT_MS, () => socket.destroy());
+    let received = "";
+    socket.on("data", (chunk) => {
+      received += chunk;
+    });
+    socket.on("close", () => resolve(received.split("\r\n")[0]));
+    socket.on("error", () => resolve(""));
+  });
+}
+
+export async function runEntryPointUntilReady(env) {
+  const port = await closedPort();
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [ENTRY_POINT], {
+      env: { PATH: process.env.PATH, MCP_TRANSPORT: "http", PORT: String(port), ...env },
+      stdio: ["ignore", "ignore", "pipe"],
+    });
+    let stderr = "";
+    const giveUp = setTimeout(() => child.kill(), ENTRY_POINT_TIMEOUT_MS);
+    child.stderr.on("data", (chunk) => {
+      stderr += chunk;
+      if (stderr.includes("running on")) child.kill();
+    });
+    child.on("exit", (code) => {
+      clearTimeout(giveUp);
+      resolve({ exitCode: code, stderr, started: stderr.includes("running on") });
+    });
   });
 }

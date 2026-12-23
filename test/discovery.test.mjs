@@ -28,11 +28,11 @@ before(async () => {
   fakeOkta = await startFakeOkta(introspectionRequests);
   const oidc = oidcConfig(fakeOkta);
   discoverableServer = await startMcp({
-    authenticate: createBearerAuthenticator({ oidc }),
+    authenticate: createBearerAuthenticator({ oidc, trustCloudRunIam: false }),
     logEntries: [],
     protectedResource: { resource: PUBLIC_URL, authorizationServer: oidc.issuer },
   });
-  plainServer = await startMcp({ authenticate: createBearerAuthenticator({ oidc }), logEntries: [] });
+  plainServer = await startMcp({ authenticate: createBearerAuthenticator({ oidc, trustCloudRunIam: false }), logEntries: [] });
 });
 
 after(() => {

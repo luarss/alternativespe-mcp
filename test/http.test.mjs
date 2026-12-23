@@ -9,6 +9,7 @@ import { buildServer } from "../dist/server.js";
 
 const TOKEN_PATH = "/v3/token/issue/";
 const MAX_ROWS = 50;
+const SAMPLE_UUID = "c16a0ffd-4dbb-4f7b-a9ca-a3a47f93be67";
 
 function unsignedToken(claims) {
   const segment = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
@@ -48,7 +49,7 @@ async function startMcp(stubApi, clientOptions, logEntries) {
   return startHttpServer({
     host: "127.0.0.1",
     port: 0,
-    buildServer: (onToolCall) => buildServer(altDmpClient, { onToolCall }),
+    buildServer: (serverOptions) => buildServer(altDmpClient, serverOptions),
     log: (entry) => logEntries.push(entry),
   });
 }
@@ -93,7 +94,7 @@ test("lowers a limit above the row cap and keeps a limit below it", async () => 
   await client.callTool({ name: "search_capital_receivers", arguments: { limit: 5 } });
   await client.callTool({
     name: "get_entity_related",
-    arguments: { entity: "capital_receiver", uuid: "u", resource: "deals", limit: 1000 },
+    arguments: { entity: "capital_receiver", uuid: SAMPLE_UUID, resource: "deals", limit: 1000 },
   });
   assert.deepEqual(
     upstreamRequests.map((request) => request.limit),
@@ -110,9 +111,9 @@ test("caps a call without a limit when the row cap is below the API default", as
   await client.callTool({ name: "search_capital_receivers", arguments: {} });
   await client.callTool({
     name: "get_entity_related",
-    arguments: { entity: "person", uuid: "u", resource: "roles" },
+    arguments: { entity: "person", uuid: SAMPLE_UUID, resource: "roles" },
   });
-  await client.callTool({ name: "get_person", arguments: { uuid: "u" } });
+  await client.callTool({ name: "get_person", arguments: { uuid: SAMPLE_UUID } });
   assert.deepEqual(
     upstreamRequests.map((request) => request.limit),
     ["10", "10", null],
@@ -147,7 +148,9 @@ test("logs each tool call with the caller and without the arguments", async () =
       tool: "search_people",
       sub: "crm@example.iam.gserviceaccount.com",
       obo: "analyst@example.com",
+      client: "none",
       ok: true,
+      rows: 0,
       duration_ms: 0,
     },
   );
@@ -224,3 +227,40 @@ function createRequest(port, hostHeader) {
     },
   });
 }
+
+function postRpc(port, body) {
+  return fetch(`http://127.0.0.1:${port}/mcp`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
+    body,
+  });
+}
+
+function batchRelatedCall(uuids) {
+  return JSON.stringify({
+    jsonrpc: "2.0",
+    id: 1,
+    method: "tools/call",
+    params: { name: "batch_related", arguments: { endpoint: "people_roles", uuids } },
+  });
+}
+
+test("accepts a batch_related call with 1000 UUIDs and refuses a body above 64 KiB with 400", async () => {
+  const port = mcpServer.address().port;
+  const thousandUuids = Array.from({ length: 1000 }, (_, index) =>
+    `c16a0ffd-4dbb-4f7b-a9ca-${String(index).padStart(12, "0")}`,
+  );
+  const fullBatch = batchRelatedCall(thousandUuids);
+  assert.ok(fullBatch.length < 65_536, `body is ${fullBatch.length} bytes`);
+  upstreamRequests.length = 0;
+  const accepted = await postRpc(port, fullBatch);
+  assert.equal(accepted.status, 200);
+  assert.equal((await accepted.json()).result.isError, undefined);
+  assert.deepEqual(upstreamRequests.map((request) => request.path), ["/v3/partners/people/roles/"]);
+  const oversized = await postRpc(port, JSON.stringify({ padding: "x".repeat(65_536) }));
+  assert.equal(oversized.status, 400);
+  assert.equal(oversized.headers.get("connection"), "close");
+  assert.match(await oversized.text(), /too large/);
+  const next = await fetch(`http://127.0.0.1:${port}/health`);
+  assert.equal(next.status, 200);
+});
