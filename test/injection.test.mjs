@@ -121,3 +121,43 @@ test("keeps ordering and search inside their query values", async () => {
   assert.equal(sent.searchParams.get("search"), "x#y?limit=5");
   await client.close();
 });
+
+const ENDPOINTS_THAT_NEED_UUIDS = [
+  "capital_receiver_financials",
+  "capital_receiver_news",
+  "capital_receiver_deal_share_types",
+  "capital_allocator_aum",
+  "fund_performance",
+  "people_roles",
+];
+const MARKET_WIDE_CONDITIONS = [{ op: "gte", field: "date", value: "2025-01-01" }];
+
+for (const endpoint of ENDPOINTS_THAT_NEED_UUIDS) {
+  test(`refuses batch_related ${endpoint} without uuids and makes no API call`, async () => {
+    const client = await connect(mcpServer, {});
+    for (const uuids of [undefined, []]) {
+      const result = await client.callTool({
+        name: "batch_related",
+        arguments: { endpoint, uuids, conditions: MARKET_WIDE_CONDITIONS },
+      });
+      assert.equal(result.isError, true);
+      assert.match(result.content[0].text, /uuids/);
+    }
+    assert.deepEqual(upstreamPaths, []);
+    await client.close();
+  });
+}
+
+test("allows a market-wide batch_related capital_receiver_deals query and says so in the schema", async () => {
+  const client = await connect(mcpServer, {});
+  const result = await client.callTool({
+    name: "batch_related",
+    arguments: { endpoint: "capital_receiver_deals", conditions: MARKET_WIDE_CONDITIONS },
+  });
+  assert.equal(result.isError, undefined);
+  assert.deepEqual(upstreamPaths, ["/v3/partners/capital-receivers/deals/"]);
+  const { tools } = await client.listTools();
+  const batchTool = tools.find((tool) => tool.name === "batch_related");
+  assert.match(batchTool.inputSchema.properties.uuids.description, /Required.*except capital_receiver_deals/);
+  await client.close();
+});

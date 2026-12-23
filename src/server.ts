@@ -448,6 +448,7 @@ export function buildServer(client: AltDmpClient, options: BuildServerOptions = 
   const sortableBatchEndpoints = new Set<BatchEndpoint>(["capital_receiver_deals"]);
 
   const MAX_BATCH_UUIDS = 1000;
+  const MARKET_WIDE_BATCH_ENDPOINT: BatchEndpoint = "capital_receiver_deals";
 
   server.registerTool(
     "batch_related",
@@ -456,8 +457,9 @@ export function buildServer(client: AltDmpClient, options: BuildServerOptions = 
         "Fetch related data for many entities in one request (up to 1000 UUIDs). " +
         "Endpoints: capital_receiver_financials, capital_receiver_deals, capital_receiver_news, " +
         "capital_receiver_deal_share_types, capital_allocator_aum, fund_performance (Atlas only), " +
-        "people_roles. capital_receiver_deals may omit uuids for a market-wide query if " +
-        'conditions include a date lower bound, e.g. {"op": "gte", "field": "date", "value": "2025-01-01"}.',
+        "people_roles. uuids is required for every endpoint except capital_receiver_deals, which " +
+        "may omit uuids for a market-wide query if conditions include a date lower bound, e.g. " +
+        '{"op": "gte", "field": "date", "value": "2025-01-01"}.',
       inputSchema: {
         endpoint: z
           .enum(Object.keys(batchEndpoints) as [BatchEndpoint, ...BatchEndpoint[]])
@@ -466,7 +468,10 @@ export function buildServer(client: AltDmpClient, options: BuildServerOptions = 
           .array(z.string().uuid())
           .max(MAX_BATCH_UUIDS)
           .optional()
-          .describe("Parent entity UUIDs to fetch related data for."),
+          .describe(
+            "Parent entity UUIDs to fetch related data for. Required (at least one) for every " +
+              "endpoint except capital_receiver_deals, which may omit them for a market-wide query.",
+          ),
         parent_field: z
           .string()
           .optional()
@@ -502,11 +507,15 @@ export function buildServer(client: AltDmpClient, options: BuildServerOptions = 
           ),
         );
       }
+      const hasUuids = uuids !== undefined && uuids.length > 0;
+      if (!hasUuids && endpoint !== MARKET_WIDE_BATCH_ENDPOINT) {
+        return fail(new Error(`${endpoint} needs at least one UUID in uuids.`));
+      }
       if (ordering && !sortableBatchEndpoints.has(endpoint)) {
         return fail(new Error(`ordering is not supported for ${endpoint}; its order is fixed.`));
       }
       const allConditions: Record<string, unknown>[] = [];
-      if (uuids?.length) {
+      if (hasUuids) {
         allConditions.push({ op: "in", field: parentField, value: uuids });
       }
       allConditions.push(...(conditions ?? []));
