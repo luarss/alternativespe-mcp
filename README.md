@@ -38,7 +38,9 @@ Other clients: see [llms-install.md](llms-install.md). You can also try the tool
 
 Search and detail tools for companies, investors, funds, people and service providers; related data per record (deals, financials, cap tables, investments, AUM, roles, news) via `get_entity_related`; up to 1000 records per call via `batch_related`; and `get_reference_data` for valid filter values. List tools accept the API's full filter tree (`all` / `any` / `not` with `eq`, `in`, `gt(e)`, `lt(e)`, `range`, `contains`, `isnull`).
 
-The `uuid` and `uuids` arguments accept only UUIDs, such as `c16a0ffd-4dbb-4f7b-a9ca-a3a47f93be67`; any other value is refused before a request is sent.
+The `uuid` and `uuids` arguments accept only UUIDs, such as `c16a0ffd-4dbb-4f7b-a9ca-a3a47f93be67`; any other value is refused before a request is sent. `batch_related` needs at least one UUID in `uuids` for every endpoint except `capital_receiver_deals`, which can omit `uuids` for a market-wide query.
+
+When an API call fails, the tool returns only `The data API request failed with HTTP <status>.` The method, the path (UUID segments shown as `:uuid`, no query string), the status and the first 1000 characters of the response body go to stderr, with the API key and the API bearer token replaced by `[redacted]`.
 
 Access follows your plan: endpoints outside it (e.g. funds, Atlas-only) return `403`. Token exchange, refresh and `429` retries are handled for you.
 
@@ -64,11 +66,11 @@ The MCP endpoint is `POST /mcp`. It is stateless: the server issues no `Mcp-Sess
 
 `ALTDMP_MAX_ROWS` and `ALTDMP_MAX_REQUESTS_PER_MINUTE` also apply on stdio. Use them when several callers share one API key: the API allows 320 requests per minute for each key.
 
-`POST /mcp` takes one JSON-RPC message per request. A JSON-RPC batch (a JSON array) is refused with `400` and the JSON-RPC error code `-32600`, so one HTTP request cannot fan out into many tool calls.
+`POST /mcp` takes one JSON-RPC message per request. A JSON-RPC batch (a JSON array) is refused with `400` and the JSON-RPC error code `-32600`, so one HTTP request cannot fan out into many tool calls. A request body above 64 KiB is refused with `400`; a `batch_related` call with 1000 UUIDs is about 39 KB.
 
 **Without the `ALTDMP_OIDC_*` variables, the HTTP server does not authenticate callers, so it starts only on a loopback `HOST`** (`127.0.0.1`, `localhost` or `::1`), for local development, and prints a warning line. On any other `HOST`, such as `0.0.0.0`, it exits at start-up with `Refusing to serve HTTP on <host> without ALTDMP_OIDC_*`. There is no setting to turn this off. On the loopback interface the server rejects requests whose `Host` header is not local.
 
-Each tool call over HTTP writes one JSON line `tool_call` to stderr with these fields: `tool`, `sub`, `obo`, `client` (how the caller was authenticated: `okta`, `google` or `none`), `ok`, `rows` (the number of rows returned, or `-` when the result is not a list or the call failed) and `duration_ms`. The line never contains the tool arguments, the returned data, tokens or the connector key. Without the `ALTDMP_OIDC_*` variables (loopback only), `client` is `none`, `sub` is the `email` claim of the bearer token (or its `sub` claim if it has no `email`) and `obo` is the `X-On-Behalf-Of` header. In that mode the server does not verify the token, so `sub` is not trustworthy. `obo` is supplied by the caller and gives no access.
+Each tool call over HTTP writes one JSON line `tool_call` to stderr with these fields: `tool`, `sub`, `obo`, `client` (how the caller was authenticated: `okta`, `google` or `none`), `ok`, `rows` (the number of rows returned, or `-` when the result is not a list or the call failed) and `duration_ms`. When an API call failed, the line also has `vendor_error` with `method`, `path`, `status` and `body`, as described in [What it covers](#what-it-covers). On stdio only that detail is written, as a `vendor_error` line. The line never contains the tool arguments, the returned data, tokens or the connector key. Without the `ALTDMP_OIDC_*` variables (loopback only), `client` is `none`, `sub` is the `email` claim of the bearer token (or its `sub` claim if it has no `email`) and `obo` is the `X-On-Behalf-Of` header. In that mode the server does not verify the token, so `sub` is not trustworthy. `obo` is supplied by the caller and gives no access.
 
 ### Check tokens
 
@@ -95,13 +97,16 @@ With `ALTDMP_OIDC_*` set, the server handles each `POST /mcp` request in this or
 1. **Connector key**: if `ALTDMP_CONNECTOR_KEY` is set and the `X-Connector-Key` header is missing or different, the request is refused before the token is read.
 2. **Token shape**: a bearer token longer than 4096 characters, or with a character other than `A-Z`, `a-z`, `0-9`, `-`, `_` and `.`, is refused without any outbound call.
 3. **Service caller**: the bearer token is a JWT whose `iss` claim is `https://accounts.google.com` or `accounts.google.com`. With `ALTDMP_TRUST_CLOUD_RUN_IAM=1` and no `X-Serverless-Authorization` header, the caller is accepted: Cloud Run has checked the token and removed its signature, so the server cannot check it again. The audit line has `sub` set to the token's `email` claim and `obo` set to the `X-On-Behalf-Of` header. In every other case the token is refused and never sent to Okta.
-4. **User**: any other token. The server checks it with Okta token introspection (`POST <issuer>/oauth2/v1/introspect`, HTTP Basic with the client ID and secret, 5 s timeout). An active token with `token_type` `Bearer`, a non-empty `uid` (Okta returns `uid` only for an access token whose subject is a user) and `client_id` equal to `ALTDMP_OIDC_CLIENT_ID` is accepted. ID tokens, refresh tokens, device secrets and tokens of service apps are refused. The audit line has `sub` set to the Okta `username` (or the token's `sub` if `username` is empty) and `obo` set to `-`: `X-On-Behalf-Of` is ignored. The result is kept in memory for at most 60 seconds and never past the token's `exp`, so repeated calls with the same token do not call Okta each time. A token that Okta calls inactive, not a user's access token, or issued to another client is remembered for 60 seconds and refused again without a call. The server makes at most 60 introspection calls per rolling minute and at most 8 at the same time; a token that needs a call above either limit is refused with `introspection_busy` and no call is made.
+4. **User**: any other token. The server checks it with Okta token introspection (`POST <issuer>/oauth2/v1/introspect`, HTTP Basic with the client ID and secret, 5 s timeout). An active token with `token_type` `Bearer`, a non-empty `uid` (Okta returns `uid` only for an access token whose subject is a user) and `client_id` equal to `ALTDMP_OIDC_CLIENT_ID` is accepted. ID tokens, refresh tokens, device secrets and tokens of service apps are refused. The audit line has `sub` set to the Okta `username` (or the token's `sub` if `username` is empty) and `obo` set to `-`: `X-On-Behalf-Of` is ignored. The result is kept in memory for at most 60 seconds and never past the token's `exp`, so repeated calls with the same token do not call Okta each time. Parallel requests with the same token that is not yet known share one introspection call. A token that Okta calls inactive, not a user's access token, or issued to another client is remembered for 60 seconds and refused again without a call. The server makes at most 60 introspection calls per rolling minute and at most 8 at the same time; a token that needs a call above either limit gets `503` with `introspection_busy` and no call is made.
 
 | Case | Status |
 |------|--------|
 | No bearer token, or connector key missing or wrong | `401` |
-| Token malformed, Okta token inactive or not a user's access token, Google token not trusted, introspection limit reached, or Okta unreachable, slow or failing | `401` |
+| Token malformed, Okta token inactive or not a user's access token, or Google token not trusted | `401` |
 | Okta token active but issued to another client | `403` |
+| Introspection limit reached, or Okta unreachable, slow or failing | `503` |
+
+A `503` says nothing about the token: it has a `Retry-After` header in seconds and no `WWW-Authenticate` header, so the client keeps the token and retries. For `introspection_busy`, `Retry-After` is the time until the rolling minute frees a call, or `1` when only the limit of 8 at once is full. For `introspection_unreachable` and `introspection_error` it is `5`.
 
 Each `401` has a `WWW-Authenticate` header. Without `ALTDMP_PUBLIC_URL` it is `Bearer error="invalid_token"`. With it, see [Add to Claude](#add-to-claude).
 
