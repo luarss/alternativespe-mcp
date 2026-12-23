@@ -11,6 +11,7 @@ import {
   googleIdToken,
   INACTIVE_TOKEN,
   mcpUrl,
+  NOT_USER_ACCESS_TOKENS,
   OTHER_CLIENT_TOKEN,
   oidcConfig,
   postListTools,
@@ -196,3 +197,12 @@ test("reuses a positive introspection result for the same token", async () => {
   assert.equal(secondResponse.status, 200);
   assert.equal(introspectionRequests.length, 1);
 });
+
+for (const token of Object.keys(NOT_USER_ACCESS_TOKENS)) {
+  test(`answers 401 not_user_access_token for the active Okta token ${token}`, async () => {
+    const response = await postListTools(mcpServer, { Authorization: `Bearer ${token}` });
+    assert.equal(response.status, 401);
+    assert.equal(response.headers.get("www-authenticate"), 'Bearer error="invalid_token"');
+    assert.deepEqual(rejectionMessages(logEntries), ["bearer token rejected: not_user_access_token"]);
+  });
+}

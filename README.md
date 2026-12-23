@@ -92,12 +92,12 @@ With `ALTDMP_OIDC_*` set, the server handles each `POST /mcp` request in this or
 1. **Connector key**: if `ALTDMP_CONNECTOR_KEY` is set and the `X-Connector-Key` header is missing or different, the request is refused before the token is read.
 2. **Token shape**: a bearer token longer than 4096 characters, or with a character other than `A-Z`, `a-z`, `0-9`, `-`, `_` and `.`, is refused without any outbound call.
 3. **Service caller**: the bearer token is a JWT whose `iss` claim is `https://accounts.google.com` or `accounts.google.com`. With `ALTDMP_TRUST_CLOUD_RUN_IAM=1` and no `X-Serverless-Authorization` header, the caller is accepted: Cloud Run has checked the token and removed its signature, so the server cannot check it again. The audit line has `sub` set to the token's `email` claim and `obo` set to the `X-On-Behalf-Of` header. In every other case the token is refused and never sent to Okta.
-4. **User**: any other token. The server checks it with Okta token introspection (`POST <issuer>/oauth2/v1/introspect`, HTTP Basic with the client ID and secret, 5 s timeout). An active token issued to `ALTDMP_OIDC_CLIENT_ID` is accepted. The audit line has `sub` set to the Okta `username` (or the token's `sub` if `username` is empty) and `obo` set to `-`: `X-On-Behalf-Of` is ignored. The result is kept in memory for at most 60 seconds and never past the token's `exp`, so repeated calls with the same token do not call Okta each time. A token that Okta calls inactive or issued to another client is remembered for 60 seconds and refused again without a call. The server makes at most 60 introspection calls per rolling minute and at most 8 at the same time; a token that needs a call above either limit is refused with `introspection_busy` and no call is made.
+4. **User**: any other token. The server checks it with Okta token introspection (`POST <issuer>/oauth2/v1/introspect`, HTTP Basic with the client ID and secret, 5 s timeout). An active token with `token_type` `Bearer`, a non-empty `uid` (Okta returns `uid` only for an access token whose subject is a user) and `client_id` equal to `ALTDMP_OIDC_CLIENT_ID` is accepted. ID tokens, refresh tokens, device secrets and tokens of service apps are refused. The audit line has `sub` set to the Okta `username` (or the token's `sub` if `username` is empty) and `obo` set to `-`: `X-On-Behalf-Of` is ignored. The result is kept in memory for at most 60 seconds and never past the token's `exp`, so repeated calls with the same token do not call Okta each time. A token that Okta calls inactive, not a user's access token, or issued to another client is remembered for 60 seconds and refused again without a call. The server makes at most 60 introspection calls per rolling minute and at most 8 at the same time; a token that needs a call above either limit is refused with `introspection_busy` and no call is made.
 
 | Case | Status |
 |------|--------|
 | No bearer token, or connector key missing or wrong | `401` |
-| Token malformed, Okta token inactive, Google token not trusted, introspection limit reached, or Okta unreachable, slow or failing | `401` |
+| Token malformed, Okta token inactive or not a user's access token, Google token not trusted, introspection limit reached, or Okta unreachable, slow or failing | `401` |
 | Okta token active but issued to another client | `403` |
 
 Each `401` has a `WWW-Authenticate` header. Without `ALTDMP_PUBLIC_URL` it is `Bearer error="invalid_token"`. With it, see [Add to Claude](#add-to-claude).
@@ -107,7 +107,7 @@ Each refusal writes a `WARNING` line `bearer token rejected: <reason>`. The reas
 - `missing_token`
 - Connector key: `missing_connector_key`, `wrong_connector_key`
 - `malformed_token` (too long, or a character outside the set above)
-- Okta: `inactive`, `wrong_client`, `introspection_busy` (over 60 calls a minute or 8 at once), `introspection_unreachable`, `introspection_error`
+- Okta: `inactive`, `not_user_access_token` (not a user's access token), `wrong_client`, `introspection_busy` (over 60 calls a minute or 8 at once), `introspection_unreachable`, `introspection_error`
 - Google: `google_not_trusted` (`ALTDMP_TRUST_CLOUD_RUN_IAM` unset, or the request has `X-Serverless-Authorization`)
 
 Neither the token nor the connector key is ever logged. `GET /health` and the resource metadata need no token and no connector key.

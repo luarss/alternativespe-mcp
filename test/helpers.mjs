@@ -14,6 +14,13 @@ export const ACTIVE_TOKEN = "okta-active-token";
 export const OTHER_CLIENT_TOKEN = "okta-other-client-token";
 export const INACTIVE_TOKEN = "okta-inactive-token";
 export const CACHED_TOKEN = "okta-cached-token";
+export const NOT_USER_ACCESS_TOKENS = {
+  "okta-id-token": { token_type: undefined },
+  "okta-refresh-token": { token_type: "refresh_token" },
+  "okta-service-app-token": { uid: undefined },
+  "okta-empty-uid-token": { uid: "" },
+  "okta-number-uid-token": { uid: 7 },
+};
 export const SERVICE_CALLER = "caller@example.iam.gserviceaccount.com";
 export const CONNECTOR_KEY = "test-connector-key-0123456789";
 const ENTRY_POINT = fileURLToPath(new URL("../dist/index.js", import.meta.url));
@@ -50,15 +57,19 @@ function readBody(request) {
 
 function introspectionAnswer(token) {
   const expiry = Math.floor(Date.now() / 1000) + 3600;
-  const activeFor = (clientId) => ({
+  const activeFor = (clientId, overrides = {}) => ({
     active: true,
+    token_type: "Bearer",
     client_id: clientId,
     username: "user@example.com",
-    sub: "00u000000000000000",
+    sub: "user@example.com",
+    uid: "00u000000000000000",
     exp: expiry,
+    ...overrides,
   });
   if (token === ACTIVE_TOKEN || token === CACHED_TOKEN) return activeFor(CLIENT_ID);
   if (token === OTHER_CLIENT_TOKEN) return activeFor("another-client");
+  if (token in NOT_USER_ACCESS_TOKENS) return activeFor(CLIENT_ID, NOT_USER_ACCESS_TOKENS[token]);
   return { active: false };
 }
 

@@ -9,6 +9,7 @@ export type OktaRejectionReason =
   | "malformed_token"
   | "introspection_busy"
   | "inactive"
+  | "not_user_access_token"
   | "wrong_client"
   | "introspection_unreachable"
   | "introspection_error";
@@ -56,7 +57,7 @@ const REFUSAL_CACHE_TTL_MS = 60_000;
 const MAX_INTROSPECTIONS_PER_MINUTE = 60;
 const MAX_CONCURRENT_INTROSPECTIONS = 8;
 const WELL_FORMED_TOKEN = /^[A-Za-z0-9_.-]{1,4096}$/;
-const CACHEABLE_REFUSALS = new Set<RejectionReason>(["inactive", "wrong_client"]);
+const CACHEABLE_REFUSALS = new Set<RejectionReason>(["inactive", "not_user_access_token", "wrong_client"]);
 
 export function oidcConfigFromEnv(env: NodeJS.ProcessEnv): OidcConfig | undefined {
   const fields = Object.keys(OIDC_VARIABLES) as (keyof OidcConfig)[];
@@ -135,11 +136,20 @@ async function introspect(
   }
 }
 
+function isUserAccessToken(introspection: IntrospectionResponse): boolean {
+  return (
+    introspection.token_type === "Bearer" &&
+    typeof introspection.uid === "string" &&
+    introspection.uid !== ""
+  );
+}
+
 function identityFromIntrospection(
   introspection: IntrospectionResponse,
   config: OidcConfig,
 ): CallerIdentity {
   if (introspection.active !== true) return rejected(401, "inactive");
+  if (!isUserAccessToken(introspection)) return rejected(401, "not_user_access_token");
   if (introspection.client_id !== config.clientId) return rejected(403, "wrong_client");
   const login =
     introspection.username === undefined || introspection.username === ""
