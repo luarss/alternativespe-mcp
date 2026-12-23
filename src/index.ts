@@ -1,7 +1,11 @@
 #!/usr/bin/env node
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { createBearerAuthenticator } from "./auth.js";
-import { type HttpAuthConfig, httpAuthConfigFromEnv } from "./auth-config.js";
+import {
+  type HttpAuthConfig,
+  httpAuthConfigFromEnv,
+  refuseUnauthenticatedPublicHost,
+} from "./auth-config.js";
 import { AltDmpClient } from "./client.js";
 import { startHttpServer } from "./http.js";
 import { buildServer } from "./server.js";
@@ -27,7 +31,14 @@ function transportFromEnv(): "stdio" | "http" {
   return transport;
 }
 
-function reportAuthConfig(config: HttpAuthConfig): void {
+function reportAuthConfig(config: HttpAuthConfig | undefined): void {
+  if (!config) {
+    console.error(
+      "Warning: ALTDMP_OIDC_* is not set. Callers are not authenticated; " +
+        "this is only allowed on a loopback HOST for local development.",
+    );
+    return;
+  }
   console.error(`Checking non-Google bearer tokens with ${config.oidc.issuer}`);
   console.error(
     config.serviceTokens
@@ -62,6 +73,8 @@ async function main() {
 
   const authConfig = httpAuthConfigFromEnv(process.env);
   const host = process.env.HOST ?? DEFAULT_HTTP_HOST;
+  refuseUnauthenticatedPublicHost(host, authConfig);
+  reportAuthConfig(authConfig);
   const port = positiveIntegerFromEnv("PORT") ?? DEFAULT_HTTP_PORT;
   await startHttpServer({
     host,
@@ -71,7 +84,6 @@ async function main() {
     protectedResource: authConfig?.protectedResource,
   });
   console.error(`alternativespe-mcp server running on http://${host}:${port}/mcp`);
-  if (authConfig) reportAuthConfig(authConfig);
 }
 
 main().catch((err) => {

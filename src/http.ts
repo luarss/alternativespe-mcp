@@ -13,6 +13,7 @@ import {
   metadataDocument,
   type ProtectedResource,
 } from "./protected-resource.js";
+import { isLoopbackHost } from "./loopback.js";
 import type { ToolCallEvent } from "./server.js";
 
 export interface HttpServerOptions {
@@ -30,7 +31,6 @@ const MCP_PATH = "/mcp";
 const HEALTH_PATH = "/health";
 const MAX_BODY_BYTES = 1_048_576;
 const METADATA_CACHE_CONTROL = "public, max-age=3600";
-const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1"]);
 
 function logToStderr(entry: Record<string, unknown>): void {
   console.error(JSON.stringify(entry));
@@ -90,7 +90,7 @@ async function readJsonBody(request: IncomingMessage): Promise<unknown> {
 }
 
 function rebindingProtection(host: string, port: number) {
-  if (!LOOPBACK_HOSTS.has(host)) return {};
+  if (!isLoopbackHost(host)) return {};
   return {
     enableDnsRebindingProtection: true,
     allowedHosts: [`127.0.0.1:${port}`, `localhost:${port}`, `[::1]:${port}`],
@@ -210,6 +210,11 @@ function routeRequest(
 }
 
 export function startHttpServer(options: HttpServerOptions): Promise<Server> {
+  if (!options.authenticate && !isLoopbackHost(options.host)) {
+    return Promise.reject(
+      new Error(`Refusing to serve HTTP on ${options.host} without an authenticator.`),
+    );
+  }
   const log = options.log ?? logToStderr;
   const httpServer = createServer((request, response) => {
     try {

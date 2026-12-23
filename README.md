@@ -54,14 +54,14 @@ The MCP endpoint is `POST /mcp`. It is stateless: the server issues no `Mcp-Sess
 | Variable | Default | Meaning |
 |----------|---------|---------|
 | `MCP_TRANSPORT` | `stdio` | `stdio` or `http` |
-| `HOST` | `127.0.0.1` | Interface to bind. Set `0.0.0.0` in a container. |
+| `HOST` | `127.0.0.1` | Interface to bind. Set `0.0.0.0` in a container; a non-loopback `HOST` needs the `ALTDMP_OIDC_*` variables. |
 | `PORT` | `8080` | Port to bind |
 | `ALTDMP_MAX_ROWS` | not set | Largest `limit` sent to the API in one call. A larger `limit` is lowered to it, and a call without `limit` gets the API default of 20 or this value, whichever is smaller. |
 | `ALTDMP_MAX_REQUESTS_PER_MINUTE` | not set | Largest number of API requests per rolling minute for the whole process. Calls above it fail with a retry time. |
 
 The two limits also apply on stdio. Use them when several callers share one API key: the API allows 320 requests per minute for each key.
 
-**Without the `ALTDMP_OIDC_*` variables, the HTTP server does not authenticate callers.** Anyone who can reach it can spend your API quota. Keep it on the loopback interface, or put it behind a layer that authenticates each request, such as Cloud Run with `--no-allow-unauthenticated`. On the loopback interface the server rejects requests whose `Host` header is not local.
+**Without the `ALTDMP_OIDC_*` variables, the HTTP server does not authenticate callers, so it starts only on a loopback `HOST`** (`127.0.0.1`, `localhost` or `::1`), for local development, and prints a warning line. On any other `HOST`, such as `0.0.0.0`, it exits at start-up with `Refusing to serve HTTP on <host> without ALTDMP_OIDC_*`. There is no setting to turn this off. On the loopback interface the server rejects requests whose `Host` header is not local.
 
 Each tool call writes one JSON line to stderr: the tool name, the result, the duration, `sub` and `obo`. The line never contains the tool arguments or the returned data. Without the `ALTDMP_OIDC_*` variables, `sub` is the `email` claim of the bearer token (or its `sub` claim if it has no `email`) and `obo` is the `X-On-Behalf-Of` header. In that mode the server does not verify the token, so `sub` is correct only when the layer in front has verified it. `obo` is supplied by the caller and gives no access.
 
@@ -78,7 +78,7 @@ Set the three `ALTDMP_OIDC_*` variables to make the server check every bearer to
 | `ALTDMP_SERVICE_CALLERS` | Comma-separated service account emails allowed to call as a service, such as `caller@example.iam.gserviceaccount.com`. Compared without regard to case. |
 | `ALTDMP_PUBLIC_URL` | The MCP endpoint URL as users enter it in Claude, such as `https://alternatives-mcp-example-as.a.run.app/mcp`. Must be `https` (`http` only for a loopback host). Turns on OAuth discovery, see below. |
 
-Set all three `ALTDMP_OIDC_*` or none, and both `ALTDMP_SERVICE_*` or neither. If only part of a group is set, the server exits at start-up and names the missing variables. With no `ALTDMP_OIDC_*` set, the server behaves as described above.
+Set all three `ALTDMP_OIDC_*` or none, and both `ALTDMP_SERVICE_*` or neither. If only part of a group is set, the server exits at start-up and names the missing variables. With no `ALTDMP_OIDC_*` set, the server starts only on a loopback `HOST`, as described above.
 
 With `ALTDMP_OIDC_*` set, the server sorts each `POST /mcp` request by its `Authorization: Bearer` token:
 

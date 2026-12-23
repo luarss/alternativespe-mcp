@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { generateKeyPairSync, sign } from "node:crypto";
 import { createServer } from "node:http";
 import net from "node:net";
@@ -20,6 +20,7 @@ export const SERVICE_CALLER = "caller@example.iam.gserviceaccount.com";
 export const SIGNING_KEY_ID = "test-key-1";
 const ENTRY_POINT = fileURLToPath(new URL("../dist/index.js", import.meta.url));
 const RAW_REQUEST_TIMEOUT_MS = 2_000;
+const ENTRY_POINT_TIMEOUT_MS = 10_000;
 const LIST_TOOLS = { jsonrpc: "2.0", id: 1, method: "tools/list" };
 
 function base64urlJson(value) {
@@ -229,5 +230,25 @@ export function sendRawRequestLine(port, requestTarget) {
     });
     socket.on("close", () => resolve(received.split("\r\n")[0]));
     socket.on("error", () => resolve(""));
+  });
+}
+
+export async function runEntryPointUntilReady(env) {
+  const port = await closedPort();
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [ENTRY_POINT], {
+      env: { PATH: process.env.PATH, MCP_TRANSPORT: "http", PORT: String(port), ...env },
+      stdio: ["ignore", "ignore", "pipe"],
+    });
+    let stderr = "";
+    const giveUp = setTimeout(() => child.kill(), ENTRY_POINT_TIMEOUT_MS);
+    child.stderr.on("data", (chunk) => {
+      stderr += chunk;
+      if (stderr.includes("running on")) child.kill();
+    });
+    child.on("exit", (code) => {
+      clearTimeout(giveUp);
+      resolve({ exitCode: code, stderr, started: stderr.includes("running on") });
+    });
   });
 }

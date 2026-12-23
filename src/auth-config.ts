@@ -1,5 +1,6 @@
 import { type BearerAuthConfig, oidcConfigFromEnv } from "./auth.js";
 import { serviceTokenConfigFromEnv } from "./google.js";
+import { isLoopbackHost } from "./loopback.js";
 import { type ProtectedResource, publicUrlFromEnv } from "./protected-resource.js";
 
 export interface HttpAuthConfig extends BearerAuthConfig {
@@ -29,4 +30,12 @@ export function httpAuthConfigFromEnv(env: NodeJS.ProcessEnv): HttpAuthConfig | 
     serviceTokens,
     protectedResource: publicUrl ? { resource: publicUrl, authorizationServer: oidc.issuer } : undefined,
   };
+}
+
+export function refuseUnauthenticatedPublicHost(host: string, config: HttpAuthConfig | undefined): void {
+  if (config || isLoopbackHost(host)) return;
+  throw new Error(
+    `Refusing to serve HTTP on ${host} without ALTDMP_OIDC_*. Set ALTDMP_OIDC_ISSUER, ` +
+      "ALTDMP_OIDC_CLIENT_ID and ALTDMP_OIDC_CLIENT_SECRET, or bind HOST to 127.0.0.1, localhost or ::1.",
+  );
 }
