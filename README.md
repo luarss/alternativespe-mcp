@@ -38,6 +38,8 @@ Other clients: see [llms-install.md](llms-install.md). You can also try the tool
 
 Search and detail tools for companies, investors, funds, people and service providers; related data per record (deals, financials, cap tables, investments, AUM, roles, news) via `get_entity_related`; up to 1000 records per call via `batch_related`; and `get_reference_data` for valid filter values. List tools accept the API's full filter tree (`all` / `any` / `not` with `eq`, `in`, `gt(e)`, `lt(e)`, `range`, `contains`, `isnull`).
 
+The `uuid` and `uuids` arguments accept only UUIDs, such as `c16a0ffd-4dbb-4f7b-a9ca-a3a47f93be67`; any other value is refused before a request is sent.
+
 Access follows your plan: endpoints outside it (e.g. funds, Atlas-only) return `403`. Token exchange, refresh and `429` retries are handled for you.
 
 ## Run over HTTP

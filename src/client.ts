@@ -34,6 +34,9 @@ const DEFAULT_BASE_URL = "https://api.altdmp.io/v3";
 
 const RATE_WINDOW_MS = 60_000;
 
+const UNSAFE_PATH_SEGMENT = /[\/\\?#%\s]|\.\./;
+const UNSAFE_PATH_SEGMENT_MESSAGE = "Refused a request path segment that is not a plain identifier.";
+
 const API_DEFAULT_LIMIT = 20;
 
 /** Refresh the token this many milliseconds before it actually expires. */
@@ -169,6 +172,7 @@ export class AltDmpClient {
 
   private partnersUrl(path: string): string {
     const clean = path.replace(/^\/+/, "");
+    refuseUnsafeSegments(clean.replace(/\/$/, "").split("/"));
     return `${this.baseUrl}/partners/${clean}`;
   }
 
@@ -205,6 +209,19 @@ export class AltDmpClient {
     }
     return safeBody(res);
   }
+}
+
+function refuseUnsafeSegments(segments: string[]): void {
+  for (const segment of segments) {
+    if (segment === "" || segment === "." || UNSAFE_PATH_SEGMENT.test(segment)) {
+      throw new AltDmpError(UNSAFE_PATH_SEGMENT_MESSAGE);
+    }
+  }
+}
+
+export function partnersPath(...segments: string[]): string {
+  refuseUnsafeSegments(segments);
+  return `${segments.join("/")}/`;
 }
 
 const MAX_RATE_LIMIT_RETRIES = 3;

@@ -8,7 +8,7 @@
 
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { AltDmpClient, AltDmpError, type ListParams } from "./client.js";
+import { AltDmpClient, AltDmpError, type ListParams, partnersPath } from "./client.js";
 import {
   createIssueWithGh,
   feedbackBody,
@@ -90,7 +90,7 @@ export function buildServer(client: AltDmpClient, options: BuildServerOptions = 
   };
 
   const uuidShape = {
-    uuid: z.string().describe("The entity UUID (profile UUID from a list result)."),
+    uuid: z.string().uuid().describe("The entity UUID (profile UUID from a list result)."),
   };
 
   // --- Helpers ----------------------------------------------------------------
@@ -148,7 +148,7 @@ export function buildServer(client: AltDmpClient, options: BuildServerOptions = 
       { description, inputSchema: uuidShape },
       logged(name, async ({ uuid }) => {
         try {
-          return ok(await client.get(`${path}/${uuid}/`));
+          return ok(await client.get(partnersPath(path, uuid)));
         } catch (err) {
           return fail(err);
         }
@@ -344,8 +344,8 @@ export function buildServer(client: AltDmpClient, options: BuildServerOptions = 
           ),
         );
       }
-      const path = `${entry.path}/${uuid}/${resource}/`;
       try {
+        const path = partnersPath(entry.path, uuid, resource);
         if (filters) {
           if (!filterableRelatedResources.has(`${entity}/${resource}`)) {
             return fail(new Error(`filters is not supported for ${entity} ${resource}.`));
@@ -415,7 +415,7 @@ export function buildServer(client: AltDmpClient, options: BuildServerOptions = 
           .enum(Object.keys(batchEndpoints) as [BatchEndpoint, ...BatchEndpoint[]])
           .describe("Batch endpoint to call."),
         uuids: z
-          .array(z.string())
+          .array(z.string().uuid())
           .max(MAX_BATCH_UUIDS)
           .optional()
           .describe("Parent entity UUIDs to fetch related data for."),

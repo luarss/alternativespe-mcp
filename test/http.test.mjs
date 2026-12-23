@@ -9,6 +9,7 @@ import { buildServer } from "../dist/server.js";
 
 const TOKEN_PATH = "/v3/token/issue/";
 const MAX_ROWS = 50;
+const SAMPLE_UUID = "c16a0ffd-4dbb-4f7b-a9ca-a3a47f93be67";
 
 function unsignedToken(claims) {
   const segment = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
@@ -93,7 +94,7 @@ test("lowers a limit above the row cap and keeps a limit below it", async () => 
   await client.callTool({ name: "search_capital_receivers", arguments: { limit: 5 } });
   await client.callTool({
     name: "get_entity_related",
-    arguments: { entity: "capital_receiver", uuid: "u", resource: "deals", limit: 1000 },
+    arguments: { entity: "capital_receiver", uuid: SAMPLE_UUID, resource: "deals", limit: 1000 },
   });
   assert.deepEqual(
     upstreamRequests.map((request) => request.limit),
@@ -110,9 +111,9 @@ test("caps a call without a limit when the row cap is below the API default", as
   await client.callTool({ name: "search_capital_receivers", arguments: {} });
   await client.callTool({
     name: "get_entity_related",
-    arguments: { entity: "person", uuid: "u", resource: "roles" },
+    arguments: { entity: "person", uuid: SAMPLE_UUID, resource: "roles" },
   });
-  await client.callTool({ name: "get_person", arguments: { uuid: "u" } });
+  await client.callTool({ name: "get_person", arguments: { uuid: SAMPLE_UUID } });
   assert.deepEqual(
     upstreamRequests.map((request) => request.limit),
     ["10", "10", null],

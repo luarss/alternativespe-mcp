@@ -164,13 +164,8 @@ function startStubApi() {
   );
 }
 
-export async function startMcp({ authenticate, logEntries, protectedResource }) {
-  const stubApi = await startStubApi();
-  const altDmpClient = new AltDmpClient({
-    apiKey: "stub",
-    baseUrl: `http://127.0.0.1:${stubApi.address().port}/v3`,
-  });
-  const mcpServer = await startHttpServer({
+export function startMcpWithClient(altDmpClient, logEntries, { authenticate, protectedResource } = {}) {
+  return startHttpServer({
     host: "127.0.0.1",
     port: 0,
     buildServer: (onToolCall) => buildServer(altDmpClient, { onToolCall }),
@@ -178,6 +173,15 @@ export async function startMcp({ authenticate, logEntries, protectedResource }) 
     authenticate,
     protectedResource,
   });
+}
+
+export async function startMcp({ authenticate, logEntries, protectedResource }) {
+  const stubApi = await startStubApi();
+  const altDmpClient = new AltDmpClient({
+    apiKey: "stub",
+    baseUrl: `http://127.0.0.1:${stubApi.address().port}/v3`,
+  });
+  const mcpServer = await startMcpWithClient(altDmpClient, logEntries, { authenticate, protectedResource });
   mcpServer.on("close", () => stubApi.close());
   return mcpServer;
 }
