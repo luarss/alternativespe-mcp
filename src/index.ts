@@ -10,7 +10,7 @@ import {
 import { AltDmpClient } from "./client.js";
 import { startHttpServer } from "./http.js";
 import { PrincipalBudgets } from "./rate-budget.js";
-import { buildServer } from "./server.js";
+import { buildServer, type ToolCallEvent } from "./server.js";
 
 const DEFAULT_HTTP_PORT = 8080;
 const DEFAULT_HTTP_HOST = "127.0.0.1";
@@ -32,6 +32,13 @@ function transportFromEnv(): "stdio" | "http" {
     throw new Error(`MCP_TRANSPORT must be "stdio" or "http", got "${transport}".`);
   }
   return transport;
+}
+
+function logVendorFailure(event: ToolCallEvent): void {
+  if (!event.vendorFailure) return;
+  console.error(
+    JSON.stringify({ severity: "WARNING", message: "vendor_error", tool: event.tool, vendor_error: event.vendorFailure }),
+  );
 }
 
 function reportAuthConfig(config: HttpAuthConfig | undefined): void {
@@ -60,7 +67,7 @@ async function main() {
   });
 
   if (transport === "stdio") {
-    await buildServer(client).connect(new StdioServerTransport());
+    await buildServer(client, { onToolCall: logVendorFailure }).connect(new StdioServerTransport());
     console.error("alternativespe-mcp server running on stdio");
     return;
   }

@@ -15,6 +15,8 @@ import {
   partnersPath,
   type QueryParams,
   type RequestScope,
+  type VendorFailure,
+  VendorRequestError,
 } from "./client.js";
 import {
   createIssueWithGh,
@@ -38,6 +40,7 @@ export interface ToolCallEvent {
   ok: boolean;
   durationMs: number;
   rows: RowCount;
+  vendorFailure?: VendorFailure;
 }
 
 type ToolResult = {
@@ -48,6 +51,7 @@ type ToolResult = {
 interface ToolReply {
   result: ToolResult;
   rows: RowCount;
+  vendorFailure?: VendorFailure;
 }
 
 export interface BuildServerOptions {
@@ -105,8 +109,14 @@ export function buildServer(client: AltDmpClient, options: BuildServerOptions = 
   ): (args: Args) => Promise<ToolResult> {
     return async (args) => {
       const startedAt = Date.now();
-      const { result, rows } = await handler(args);
-      options.onToolCall?.({ tool, ok: !result.isError, durationMs: Date.now() - startedAt, rows });
+      const { result, rows, vendorFailure } = await handler(args);
+      options.onToolCall?.({
+        tool,
+        ok: !result.isError,
+        durationMs: Date.now() - startedAt,
+        rows,
+        vendorFailure,
+      });
       return result;
     };
   }
@@ -156,10 +166,10 @@ export function buildServer(client: AltDmpClient, options: BuildServerOptions = 
   }
 
   function fail(err: unknown): ToolReply {
-    if (err instanceof AltDmpError) {
-      const detail = err.body ? `\n${JSON.stringify(err.body, null, 2)}` : "";
-      return failure(`${err.message}${detail}`);
+    if (err instanceof VendorRequestError) {
+      return { ...failure(err.message), vendorFailure: err.failure };
     }
+    if (err instanceof AltDmpError) return failure(err.message);
     const message = err instanceof Error ? err.message : String(err);
     return failure(`Error: ${message}`);
   }

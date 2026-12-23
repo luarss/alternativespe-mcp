@@ -160,6 +160,7 @@ async function handleMcpPost(
         ok: event.ok,
         rows: event.rows,
         duration_ms: event.durationMs,
+        ...(event.vendorFailure ? { vendor_error: event.vendorFailure } : {}),
       }),
     callerBudget: caller.kind === "user" ? options.userBudgets?.budgetFor(caller.principal) : undefined,
     offerFeedback: false,

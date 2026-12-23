@@ -50,11 +50,45 @@ export class AltDmpError extends Error {
   constructor(
     message: string,
     public readonly status?: number,
-    public readonly body?: unknown,
   ) {
     super(message);
     this.name = "AltDmpError";
   }
+}
+
+export interface VendorFailure {
+  method: string;
+  path: string;
+  status: number;
+  body: string;
+}
+
+export class VendorRequestError extends AltDmpError {
+  constructor(public readonly failure: VendorFailure) {
+    super(`The data API request failed with HTTP ${failure.status}.`, failure.status);
+    this.name = "VendorRequestError";
+  }
+}
+
+const MAX_LOGGED_BODY_LENGTH = 1_000;
+const TRUNCATION_MARK = "...[truncated]";
+const REDACTED = "[redacted]";
+const UUID_SEGMENT = /\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?=\/|$)/gi;
+
+function loggablePath(url: string): string {
+  return new URL(url).pathname.replace(UUID_SEGMENT, "/:uuid");
+}
+
+function withoutSecrets(text: string, secrets: (string | null | undefined)[]): string {
+  return secrets.reduce<string>(
+    (cleaned, secret) => (secret ? cleaned.split(secret).join(REDACTED) : cleaned),
+    text,
+  );
+}
+
+function truncated(text: string): string {
+  if (text.length <= MAX_LOGGED_BODY_LENGTH) return text;
+  return `${text.slice(0, MAX_LOGGED_BODY_LENGTH)}${TRUNCATION_MARK}`;
 }
 
 export class AltDmpClient {
@@ -127,14 +161,7 @@ export class AltDmpClient {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ api_key: this.apiKey }),
     });
-    if (!res.ok) {
-      const body = await safeBody(res);
-      throw new AltDmpError(
-        `Token issue failed (${res.status})`,
-        res.status,
-        body,
-      );
-    }
+    if (!res.ok) throw await this.vendorFailure("POST", `${this.baseUrl}/token/issue/`, res);
     const data = (await res.json()) as TokenResponse;
     this.token = data.access_token;
     this.tokenExpiresAt = data.expires_at
@@ -206,15 +233,18 @@ export class AltDmpClient {
       await sleep(retryDelayMs(res, attempt));
       res = await send();
     }
-    if (!res.ok) {
-      const errBody = await safeBody(res);
-      throw new AltDmpError(
-        `Request failed: ${method} ${url} (${res.status})`,
-        res.status,
-        errBody,
-      );
-    }
+    if (!res.ok) throw await this.vendorFailure(method, url, res);
     return safeBody(res);
+  }
+
+  private async vendorFailure(method: string, url: string, res: Response): Promise<VendorRequestError> {
+    const body = await res.text().catch(() => "");
+    return new VendorRequestError({
+      method,
+      path: loggablePath(url),
+      status: res.status,
+      body: truncated(withoutSecrets(body, [this.apiKey, this.token])),
+    });
   }
 }
 
