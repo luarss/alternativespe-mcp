@@ -135,41 +135,91 @@ async function handleMcpPost(
     ...rebindingProtection(options.host, listeningPort),
   });
   response.on("close", () => {
-    void transport.close();
-    void server.close();
+    transport.close().catch((err) => logFailure(log, "transport close failed", err));
+    server.close().catch((err) => logFailure(log, "server close failed", err));
   });
   await server.connect(transport);
   await transport.handleRequest(request, response, body);
 }
 
-export function startHttpServer(options: HttpServerOptions): Promise<Server> {
-  const httpServer = createServer((request, response) => {
-    const path = new URL(request.url ?? "/", "http://localhost").pathname;
-    if (path === HEALTH_PATH && request.method === "GET") {
-      sendJson(response, 200, { status: "ok" });
+function requestPath(rawUrl: string | undefined): string | undefined {
+  try {
+    return new URL(rawUrl ?? "/", "http://localhost").pathname;
+  } catch {
+    return undefined;
+  }
+}
+
+function logFailure(log: (entry: Record<string, unknown>) => void, message: string, err: unknown): void {
+  log({
+    severity: "ERROR",
+    message,
+    error: err instanceof Error ? `${err.name}: ${err.message}` : "non-error thrown",
+  });
+}
+
+function answerFailure(
+  response: ServerResponse,
+  log: (entry: Record<string, unknown>) => void,
+  err: unknown,
+): void {
+  try {
+    logFailure(log, "request failed", err);
+    if (response.headersSent) {
+      response.destroy();
       return;
     }
-    const { protectedResource } = options;
-    if (protectedResource && request.method === "GET" && isMetadataPath(path)) {
-      sendJson(response, 200, metadataDocument(protectedResource), {
-        "Cache-Control": METADATA_CACHE_CONTROL,
-      });
-      return;
-    }
-    if (path !== MCP_PATH) {
-      sendJson(response, 404, { error: "Not found." });
-      return;
-    }
-    if (request.method !== "POST") {
-      response.setHeader("Allow", "POST");
-      sendRpcError(response, 405, "Method not allowed. This server is stateless: use POST.");
-      return;
-    }
-    const listeningPort = (httpServer.address() as { port: number }).port;
-    handleMcpPost(request, response, options, listeningPort).catch((err) => {
-      console.error("MCP request failed:", err);
-      if (!response.headersSent) sendRpcError(response, 500, "Internal server error.");
+    sendRpcError(response, 500, "Internal server error.");
+  } catch {
+    response.destroy();
+  }
+}
+
+function routeRequest(
+  request: IncomingMessage,
+  response: ServerResponse,
+  options: HttpServerOptions,
+  listeningPort: number,
+): Promise<void> | undefined {
+  const path = requestPath(request.url);
+  if (path === undefined) {
+    sendJson(response, 400, { error: "Bad request target." });
+    return undefined;
+  }
+  if (path === HEALTH_PATH && request.method === "GET") {
+    sendJson(response, 200, { status: "ok" });
+    return undefined;
+  }
+  const { protectedResource } = options;
+  if (protectedResource && request.method === "GET" && isMetadataPath(path)) {
+    sendJson(response, 200, metadataDocument(protectedResource), {
+      "Cache-Control": METADATA_CACHE_CONTROL,
     });
+    return undefined;
+  }
+  if (path !== MCP_PATH) {
+    sendJson(response, 404, { error: "Not found." });
+    return undefined;
+  }
+  if (request.method !== "POST") {
+    response.setHeader("Allow", "POST");
+    sendRpcError(response, 405, "Method not allowed. This server is stateless: use POST.");
+    return undefined;
+  }
+  return handleMcpPost(request, response, options, listeningPort);
+}
+
+export function startHttpServer(options: HttpServerOptions): Promise<Server> {
+  const log = options.log ?? logToStderr;
+  const httpServer = createServer((request, response) => {
+    try {
+      const listeningPort = (httpServer.address() as { port: number }).port;
+      routeRequest(request, response, options, listeningPort)?.catch((err) =>
+        answerFailure(response, log, err),
+      );
+    } catch (err) {
+      answerFailure(response, log, err);
+    }
   });
   return new Promise((resolve, reject) => {
     httpServer.once("error", reject);

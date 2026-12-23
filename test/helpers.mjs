@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { generateKeyPairSync, sign } from "node:crypto";
 import { createServer } from "node:http";
+import net from "node:net";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -18,6 +19,7 @@ export const SERVICE_AUDIENCE = "https://mcp.example.com";
 export const SERVICE_CALLER = "caller@example.iam.gserviceaccount.com";
 export const SIGNING_KEY_ID = "test-key-1";
 const ENTRY_POINT = fileURLToPath(new URL("../dist/index.js", import.meta.url));
+const RAW_REQUEST_TIMEOUT_MS = 2_000;
 const LIST_TOOLS = { jsonrpc: "2.0", id: 1, method: "tools/list" };
 
 function base64urlJson(value) {
@@ -212,5 +214,20 @@ export function startEntryPoint(env) {
     env: { PATH: process.env.PATH, MCP_TRANSPORT: "http", HOST: "127.0.0.1", ...env },
     encoding: "utf8",
     timeout: 10_000,
+  });
+}
+
+export function sendRawRequestLine(port, requestTarget) {
+  return new Promise((resolve) => {
+    const socket = net.connect(port, "127.0.0.1", () =>
+      socket.write(`GET ${requestTarget} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n`),
+    );
+    socket.setTimeout(RAW_REQUEST_TIMEOUT_MS, () => socket.destroy());
+    let received = "";
+    socket.on("data", (chunk) => {
+      received += chunk;
+    });
+    socket.on("close", () => resolve(received.split("\r\n")[0]));
+    socket.on("error", () => resolve(""));
   });
 }
