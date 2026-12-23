@@ -47,7 +47,7 @@ const BATCH_REFUSAL =
   "Batch requests are not supported. Send one JSON-RPC request per HTTP request.";
 const MCP_PATH = "/mcp";
 const HEALTH_PATH = "/health";
-const MAX_BODY_BYTES = 1_048_576;
+const MAX_BODY_BYTES = 65_536;
 const METADATA_CACHE_CONTROL = "public, max-age=3600";
 
 function logToStderr(entry: Record<string, unknown>): void {

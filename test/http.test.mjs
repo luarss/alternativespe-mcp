@@ -227,3 +227,37 @@ function createRequest(port, hostHeader) {
     },
   });
 }
+
+function postRpc(port, body) {
+  return fetch(`http://127.0.0.1:${port}/mcp`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
+    body,
+  });
+}
+
+function batchRelatedCall(uuids) {
+  return JSON.stringify({
+    jsonrpc: "2.0",
+    id: 1,
+    method: "tools/call",
+    params: { name: "batch_related", arguments: { endpoint: "people_roles", uuids } },
+  });
+}
+
+test("accepts a batch_related call with 1000 UUIDs and refuses a body above 64 KiB with 400", async () => {
+  const port = mcpServer.address().port;
+  const thousandUuids = Array.from({ length: 1000 }, (_, index) =>
+    `c16a0ffd-4dbb-4f7b-a9ca-${String(index).padStart(12, "0")}`,
+  );
+  const fullBatch = batchRelatedCall(thousandUuids);
+  assert.ok(fullBatch.length < 65_536, `body is ${fullBatch.length} bytes`);
+  upstreamRequests.length = 0;
+  const accepted = await postRpc(port, fullBatch);
+  assert.equal(accepted.status, 200);
+  assert.equal((await accepted.json()).result.isError, undefined);
+  assert.deepEqual(upstreamRequests.map((request) => request.path), ["/v3/partners/people/roles/"]);
+  const oversized = await postRpc(port, JSON.stringify({ padding: "x".repeat(65_536) }));
+  assert.equal(oversized.status, 400);
+  assert.match(await oversized.text(), /too large/);
+});
