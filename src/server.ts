@@ -38,6 +38,7 @@ export interface ToolCallEvent {
 export interface BuildServerOptions {
   onToolCall?: (event: ToolCallEvent) => void;
   callerBudget?: RateBudget;
+  offerFeedback?: boolean;
 }
 
 interface ScopedApi {
@@ -56,19 +57,23 @@ const FEEDBACK_INSTRUCTIONS =
   "If a tool returns confusing errors, empty or wrong data, or lacks a filter or field " +
   "you needed, call submit_feedback once with specifics before finishing.";
 
-function serverInstructions(maxRowsPerCall: number | undefined): string {
-  if (maxRowsPerCall === undefined) return FEEDBACK_INSTRUCTIONS;
-  return (
-    `This server returns at most ${maxRowsPerCall} rows per call: a larger limit is lowered ` +
-    `to ${maxRowsPerCall}. Use offset to read more rows. ` +
-    FEEDBACK_INSTRUCTIONS
-  );
+function serverInstructions(maxRowsPerCall: number | undefined, offerFeedback: boolean): string | undefined {
+  const rowCapNote =
+    maxRowsPerCall === undefined
+      ? ""
+      : `This server returns at most ${maxRowsPerCall} rows per call: a larger limit is lowered ` +
+        `to ${maxRowsPerCall}. Use offset to read more rows.`;
+  const instructions = [rowCapNote, offerFeedback ? FEEDBACK_INSTRUCTIONS : ""]
+    .filter((part) => part !== "")
+    .join(" ");
+  return instructions === "" ? undefined : instructions;
 }
 
 export function buildServer(client: AltDmpClient, options: BuildServerOptions = {}): McpServer {
+  const offerFeedback = options.offerFeedback ?? true;
   const server = new McpServer(
     { name: SERVER_NAME, version: SERVER_VERSION },
-    { instructions: serverInstructions(client.maxRowsPerCall) },
+    { instructions: serverInstructions(client.maxRowsPerCall, offerFeedback) },
   );
   const api = scopedApi(client, { callerBudget: options.callerBudget });
 
@@ -502,35 +507,39 @@ export function buildServer(client: AltDmpClient, options: BuildServerOptions = 
     }),
   );
 
-  server.registerTool(
-    "submit_feedback",
-    {
-      description:
-        "Send feedback to the maintainer of this MCP server: bugs, confusing tools or parameters, " +
-        "wrong or missing data, or capabilities you needed but could not get. Be specific about " +
-        "what you tried. Feedback may be posted as a public GitHub issue, so never include API " +
-        "keys, personal data, data returned by the API, or what the user is researching.",
-      inputSchema: feedbackShape,
-    },
-    logged("submit_feedback", async (feedback) => {
-      const title = feedbackTitle(feedback);
-      const body = feedbackBody(feedback, SERVER_VERSION);
-      if (isGhSubmissionEnabled()) {
-        try {
-          const issueUrl = await createIssueWithGh(title, body);
-          return ok({ submitted: true, issue_url: issueUrl });
-        } catch (err) {
-          const message = err instanceof Error ? err.message : String(err);
-          console.error(`submit_feedback: gh issue create failed: ${message}`);
+  if (offerFeedback) registerFeedbackTool();
+
+  function registerFeedbackTool(): void {
+    server.registerTool(
+      "submit_feedback",
+      {
+        description:
+          "Send feedback to the maintainer of this MCP server: bugs, confusing tools or parameters, " +
+          "wrong or missing data, or capabilities you needed but could not get. Be specific about " +
+          "what you tried. Feedback may be posted as a public GitHub issue, so never include API " +
+          "keys, personal data, data returned by the API, or what the user is researching.",
+        inputSchema: feedbackShape,
+      },
+      logged("submit_feedback", async (feedback) => {
+        const title = feedbackTitle(feedback);
+        const body = feedbackBody(feedback, SERVER_VERSION);
+        if (isGhSubmissionEnabled()) {
+          try {
+            const issueUrl = await createIssueWithGh(title, body);
+            return ok({ submitted: true, issue_url: issueUrl });
+          } catch (err) {
+            const message = err instanceof Error ? err.message : String(err);
+            console.error(`submit_feedback: gh issue create failed: ${message}`);
+          }
         }
-      }
-      return ok({
-        submitted: false,
-        message: "Feedback drafted but not filed. Ask the user to open this link to file it.",
-        new_issue_url: newIssueUrl(title, body),
-      });
-    }),
-  );
+        return ok({
+          submitted: false,
+          message: "Feedback drafted but not filed. Ask the user to open this link to file it.",
+          new_issue_url: newIssueUrl(title, body),
+        });
+      }),
+    );
+  }
 
   return server;
 }

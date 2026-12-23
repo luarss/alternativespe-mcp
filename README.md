@@ -153,7 +153,7 @@ Claude's requests come from Anthropic's cloud, not from the user's computer, so 
 
 ## Feedback
 
-Agents can report problems with the tools through `submit_feedback`. If the [GitHub CLI](https://cli.github.com/) is installed and logged in, it files a **public** issue on this repo under your `gh` login; otherwise it returns a pre-filled issue link for you to open. Set `ALTDMP_FEEDBACK_GH=0` to always get the link instead.
+On stdio, agents can report problems with the tools through `submit_feedback`. Over HTTP the server does not offer this tool, so a hosted server never drafts public issues from model-written text. If the [GitHub CLI](https://cli.github.com/) is installed and logged in, it files a **public** issue on this repo under your `gh` login; otherwise it returns a pre-filled issue link for you to open. Set `ALTDMP_FEEDBACK_GH=0` to always get the link instead.
 
 ## Development
 

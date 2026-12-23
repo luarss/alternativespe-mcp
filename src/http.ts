@@ -155,6 +155,7 @@ async function handleMcpPost(
         duration_ms: event.durationMs,
       }),
     callerBudget: caller.kind === "user" ? options.userBudgets?.budgetFor(caller.principal) : undefined,
+    offerFeedback: false,
   });
   const transport = new StreamableHTTPServerTransport({
     sessionIdGenerator: undefined,
