@@ -29,10 +29,25 @@ import type { RateBudget } from "./rate-budget.js";
 export const SERVER_NAME = "alternativespe-mcp";
 export const SERVER_VERSION = "0.2.1";
 
+const NOT_A_LIST = "-";
+
+export type RowCount = number | typeof NOT_A_LIST;
+
 export interface ToolCallEvent {
   tool: string;
   ok: boolean;
   durationMs: number;
+  rows: RowCount;
+}
+
+type ToolResult = {
+  content: { type: "text"; text: string }[];
+  isError?: boolean;
+};
+
+interface ToolReply {
+  result: ToolResult;
+  rows: RowCount;
 }
 
 export interface BuildServerOptions {
@@ -57,6 +72,13 @@ const FEEDBACK_INSTRUCTIONS =
   "If a tool returns confusing errors, empty or wrong data, or lacks a filter or field " +
   "you needed, call submit_feedback once with specifics before finishing.";
 
+function rowCount(data: unknown): RowCount {
+  if (Array.isArray(data)) return data.length;
+  if (typeof data !== "object" || data === null) return NOT_A_LIST;
+  const results = (data as { results?: unknown }).results;
+  return Array.isArray(results) ? results.length : NOT_A_LIST;
+}
+
 function serverInstructions(maxRowsPerCall: number | undefined, offerFeedback: boolean): string | undefined {
   const rowCapNote =
     maxRowsPerCall === undefined
@@ -79,12 +101,12 @@ export function buildServer(client: AltDmpClient, options: BuildServerOptions = 
 
   function logged<Args>(
     tool: string,
-    handler: (args: Args) => Promise<ToolResult>,
+    handler: (args: Args) => Promise<ToolReply>,
   ): (args: Args) => Promise<ToolResult> {
     return async (args) => {
       const startedAt = Date.now();
-      const result = await handler(args);
-      options.onToolCall?.({ tool, ok: !result.isError, durationMs: Date.now() - startedAt });
+      const { result, rows } = await handler(args);
+      options.onToolCall?.({ tool, ok: !result.isError, durationMs: Date.now() - startedAt, rows });
       return result;
     };
   }
@@ -122,25 +144,24 @@ export function buildServer(client: AltDmpClient, options: BuildServerOptions = 
 
   // --- Helpers ----------------------------------------------------------------
 
-  type ToolResult = {
-    content: { type: "text"; text: string }[];
-    isError?: boolean;
-  };
-
-  function ok(data: unknown): ToolResult {
-    return { content: [{ type: "text", text: JSON.stringify(data, null, 2) }] };
+  function ok(data: unknown): ToolReply {
+    return {
+      result: { content: [{ type: "text", text: JSON.stringify(data, null, 2) }] },
+      rows: rowCount(data),
+    };
   }
 
-  function fail(err: unknown): ToolResult {
+  function failure(text: string): ToolReply {
+    return { result: { content: [{ type: "text", text }], isError: true }, rows: NOT_A_LIST };
+  }
+
+  function fail(err: unknown): ToolReply {
     if (err instanceof AltDmpError) {
       const detail = err.body ? `\n${JSON.stringify(err.body, null, 2)}` : "";
-      return {
-        content: [{ type: "text", text: `${err.message}${detail}` }],
-        isError: true,
-      };
+      return failure(`${err.message}${detail}`);
     }
     const message = err instanceof Error ? err.message : String(err);
-    return { content: [{ type: "text", text: `Error: ${message}` }], isError: true };
+    return failure(`Error: ${message}`);
   }
 
   function toListParams(args: Record<string, unknown>): ListParams {

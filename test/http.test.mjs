@@ -148,7 +148,9 @@ test("logs each tool call with the caller and without the arguments", async () =
       tool: "search_people",
       sub: "crm@example.iam.gserviceaccount.com",
       obo: "analyst@example.com",
+      client: "none",
       ok: true,
+      rows: 0,
       duration_ms: 0,
     },
   );

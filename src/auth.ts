@@ -22,9 +22,11 @@ export type RejectionReason =
   | OktaRejectionReason
   | ConnectorKeyRejectionReason;
 
+export type AuthenticatedBy = "okta" | "google" | "none";
+
 export type CallerIdentity =
-  | { kind: "service"; principal: string; onBehalfOf: string }
-  | { kind: "user"; principal: string; onBehalfOf: typeof ABSENT }
+  | { kind: "service"; principal: string; onBehalfOf: string; authenticatedBy: "google" | "none" }
+  | { kind: "user"; principal: string; onBehalfOf: typeof ABSENT; authenticatedBy: "okta" }
   | { kind: "rejected"; status: 401 | 403; reason: RejectionReason };
 
 export type CallerAuthenticator = (headers: IncomingHttpHeaders) => Promise<CallerIdentity>;
@@ -86,9 +88,13 @@ function onBehalfOf(headers: IncomingHttpHeaders): string {
   return auditEmail(Array.isArray(header) ? header[0] : header);
 }
 
-export function serviceCaller(headers: IncomingHttpHeaders): CallerIdentity {
+export function serviceCaller(
+  headers: IncomingHttpHeaders,
+  authenticatedBy: "google" | "none",
+): CallerIdentity {
   return {
     kind: "service",
+    authenticatedBy,
     principal: bearerPrincipal(headers.authorization),
     onBehalfOf: onBehalfOf(headers),
   };
@@ -155,7 +161,7 @@ function identityFromIntrospection(
     introspection.username === undefined || introspection.username === ""
       ? introspection.sub
       : introspection.username;
-  return { kind: "user", principal: auditSubject(login), onBehalfOf: ABSENT };
+  return { kind: "user", principal: auditSubject(login), onBehalfOf: ABSENT, authenticatedBy: "okta" };
 }
 
 function cacheExpiry(introspection: IntrospectionResponse, checkedAtMs: number): number {
@@ -237,7 +243,7 @@ function checkedByCloudRunIam(headers: IncomingHttpHeaders): boolean {
 
 function googleCaller(headers: IncomingHttpHeaders, trustCloudRunIam: boolean): CallerIdentity {
   if (!trustCloudRunIam || !checkedByCloudRunIam(headers)) return rejected(401, "google_not_trusted");
-  return serviceCaller(headers);
+  return serviceCaller(headers, "google");
 }
 
 export function createBearerAuthenticator(config: BearerAuthConfig): CallerAuthenticator {

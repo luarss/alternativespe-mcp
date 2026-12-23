@@ -95,7 +95,7 @@ async function identifyCaller(
 ): Promise<CallerIdentity> {
   const keyProblem = connectorKeyProblem(request.headers, options.connectorKey);
   if (keyProblem) return { kind: "rejected", status: 401, reason: keyProblem };
-  if (!options.authenticate) return serviceCaller(request.headers);
+  if (!options.authenticate) return serviceCaller(request.headers, "none");
   return options.authenticate(request.headers);
 }
 
@@ -151,7 +151,9 @@ async function handleMcpPost(
         tool: event.tool,
         sub: caller.principal,
         obo: caller.onBehalfOf,
+        client: caller.authenticatedBy,
         ok: event.ok,
+        rows: event.rows,
         duration_ms: event.durationMs,
       }),
     callerBudget: caller.kind === "user" ? options.userBudgets?.budgetFor(caller.principal) : undefined,
