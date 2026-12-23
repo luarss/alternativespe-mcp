@@ -20,12 +20,14 @@ import {
   type ProtectedResource,
 } from "./protected-resource.js";
 import { isLoopbackHost } from "./loopback.js";
-import type { ToolCallEvent } from "./server.js";
+import type { PrincipalBudgets } from "./rate-budget.js";
+import type { BuildServerOptions } from "./server.js";
 
 export interface HttpServerOptions {
   port: number;
   host: string;
-  buildServer: (onToolCall: (event: ToolCallEvent) => void) => McpServer;
+  buildServer: (serverOptions: BuildServerOptions) => McpServer;
+  userBudgets?: PrincipalBudgets;
   log?: (entry: Record<string, unknown>) => void;
   authenticate?: CallerAuthenticator;
   protectedResource?: ProtectedResource;
@@ -39,6 +41,10 @@ const REASONS_WITHOUT_TOKEN_CHECK = new Set<RejectionReason>([
   "missing_connector_key",
   "wrong_connector_key",
 ]);
+const SERVER_ERROR_CODE = -32000;
+const INVALID_REQUEST_CODE = -32600;
+const BATCH_REFUSAL =
+  "Batch requests are not supported. Send one JSON-RPC request per HTTP request.";
 const MCP_PATH = "/mcp";
 const HEALTH_PATH = "/health";
 const MAX_BODY_BYTES = 1_048_576;
@@ -63,8 +69,9 @@ function sendRpcError(
   status: number,
   message: string,
   extraHeaders: Record<string, string> = {},
+  code = SERVER_ERROR_CODE,
 ): void {
-  sendJson(response, status, { jsonrpc: "2.0", error: { code: -32000, message }, id: null }, extraHeaders);
+  sendJson(response, status, { jsonrpc: "2.0", error: { code, message }, id: null }, extraHeaders);
 }
 
 function sendRejection(
@@ -132,17 +139,23 @@ async function handleMcpPost(
     sendRpcError(response, 400, err instanceof Error ? err.message : "Invalid request body.");
     return;
   }
-  const server = options.buildServer((event) =>
-    log({
-      severity: event.ok ? "INFO" : "WARNING",
-      message: "tool_call",
-      tool: event.tool,
-      sub: caller.principal,
-      obo: caller.onBehalfOf,
-      ok: event.ok,
-      duration_ms: event.durationMs,
-    }),
-  );
+  if (Array.isArray(body)) {
+    sendRpcError(response, 400, BATCH_REFUSAL, {}, INVALID_REQUEST_CODE);
+    return;
+  }
+  const server = options.buildServer({
+    onToolCall: (event) =>
+      log({
+        severity: event.ok ? "INFO" : "WARNING",
+        message: "tool_call",
+        tool: event.tool,
+        sub: caller.principal,
+        obo: caller.onBehalfOf,
+        ok: event.ok,
+        duration_ms: event.durationMs,
+      }),
+    callerBudget: caller.kind === "user" ? options.userBudgets?.budgetFor(caller.principal) : undefined,
+  });
   const transport = new StreamableHTTPServerTransport({
     sessionIdGenerator: undefined,
     enableJsonResponse: true,

@@ -1,3 +1,5 @@
+import { RateBudget } from "./rate-budget.js";
+
 /**
  * Thin HTTP client for the Alternatives Partner API v3 (https://api.altdmp.io/v3).
  *
@@ -30,9 +32,11 @@ export interface ListParams {
 
 export type QueryParams = Record<string, string | number | undefined>;
 
-const DEFAULT_BASE_URL = "https://api.altdmp.io/v3";
+export interface RequestScope {
+  callerBudget?: RateBudget;
+}
 
-const RATE_WINDOW_MS = 60_000;
+const DEFAULT_BASE_URL = "https://api.altdmp.io/v3";
 
 const UNSAFE_PATH_SEGMENT = /[\/\\?#%\s]|\.\./;
 const UNSAFE_PATH_SEGMENT_MESSAGE = "Refused a request path segment that is not a plain identifier.";
@@ -57,8 +61,7 @@ export class AltDmpClient {
   private readonly apiKey: string | undefined;
   private readonly baseUrl: string;
   readonly maxRowsPerCall: number | undefined;
-  private readonly maxRequestsPerMinute: number | undefined;
-  private recentRequestTimes: number[] = [];
+  private readonly requestBudget: RateBudget | undefined;
   private token: string | null = null;
   private tokenExpiresAt = 0; // epoch ms
   private tokenRefresh: Promise<string> | null = null;
@@ -67,7 +70,8 @@ export class AltDmpClient {
     this.apiKey = options.apiKey;
     this.baseUrl = (options.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, "");
     this.maxRowsPerCall = options.maxRowsPerCall;
-    this.maxRequestsPerMinute = options.maxRequestsPerMinute;
+    this.requestBudget =
+      options.maxRequestsPerMinute === undefined ? undefined : new RateBudget(options.maxRequestsPerMinute);
   }
 
   private cappedLimit(limit: number | undefined): number | undefined {
@@ -75,23 +79,25 @@ export class AltDmpClient {
     return Math.min(limit ?? API_DEFAULT_LIMIT, this.maxRowsPerCall);
   }
 
-  private spendRequest(): void {
-    if (this.maxRequestsPerMinute === undefined) return;
-    const now = Date.now();
-    this.recentRequestTimes = this.recentRequestTimes.filter(
-      (sentAt) => now - sentAt < RATE_WINDOW_MS,
-    );
-    if (this.recentRequestTimes.length >= this.maxRequestsPerMinute) {
-      const retryInSeconds = Math.ceil(
-        (this.recentRequestTimes[0] + RATE_WINDOW_MS - now) / 1_000,
-      );
+  private spendRequest(callerBudget?: RateBudget): void {
+    const callerRetry = callerBudget?.retryInSeconds();
+    if (callerBudget && callerRetry !== undefined) {
       throw new AltDmpError(
-        `This server allows ${this.maxRequestsPerMinute} API requests per minute across all ` +
-          `callers, and that budget is spent. Retry in ${retryInSeconds} seconds.`,
+        `This server allows ${callerBudget.maxPerMinute} API requests per minute for each user, ` +
+          `and your budget is spent. Retry in ${callerRetry} seconds.`,
         429,
       );
     }
-    this.recentRequestTimes.push(now);
+    const sharedRetry = this.requestBudget?.retryInSeconds();
+    if (this.requestBudget && sharedRetry !== undefined) {
+      throw new AltDmpError(
+        `This server allows ${this.requestBudget.maxPerMinute} API requests per minute across all ` +
+          `callers, and that budget is spent. Retry in ${sharedRetry} seconds.`,
+        429,
+      );
+    }
+    callerBudget?.spend();
+    this.requestBudget?.spend();
   }
 
   /** Exchange the API key for a bearer token, reusing a cached one when valid. */
@@ -140,7 +146,7 @@ export class AltDmpClient {
   /**
    * GET a resource under /partners/, e.g. `capital-receivers/{uuid}/`.
    */
-  async get(path: string, query: QueryParams = {}): Promise<unknown> {
+  async get(path: string, query: QueryParams = {}, scope: RequestScope = {}): Promise<unknown> {
     const url = new URL(this.partnersUrl(path));
     const { limit, ...otherParams } = query;
     for (const [key, value] of Object.entries(otherParams)) {
@@ -151,14 +157,14 @@ export class AltDmpClient {
       const capped = this.cappedLimit(requested);
       if (capped !== undefined) url.searchParams.set("limit", String(capped));
     }
-    return this.request("GET", url.toString());
+    return this.request("GET", url.toString(), undefined, scope);
   }
 
   /**
    * POST a filtered list request. `filters` goes in the body; pagination,
    * search and ordering stay in the query string.
    */
-  async list(path: string, params: ListParams = {}): Promise<unknown> {
+  async list(path: string, params: ListParams = {}, scope: RequestScope = {}): Promise<unknown> {
     const url = new URL(this.partnersUrl(path));
     const limit = this.cappedLimit(params.limit);
     if (limit !== undefined) url.searchParams.set("limit", String(limit));
@@ -167,7 +173,7 @@ export class AltDmpClient {
     if (params.ordering) url.searchParams.set("ordering", params.ordering);
 
     const body = params.filters ? { filters: params.filters } : undefined;
-    return this.request("POST", url.toString(), body);
+    return this.request("POST", url.toString(), body, scope);
   }
 
   private partnersUrl(path: string): string {
@@ -179,11 +185,12 @@ export class AltDmpClient {
   private async request(
     method: string,
     url: string,
-    body?: unknown,
+    body: unknown,
+    scope: RequestScope,
   ): Promise<unknown> {
     const token = await this.getToken();
     const send = () => {
-      this.spendRequest();
+      this.spendRequest(scope.callerBudget);
       return fetch(url, {
         method,
         headers: {

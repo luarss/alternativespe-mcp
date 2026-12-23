@@ -109,3 +109,9 @@ test("states the auth mode of an unauthenticated loopback server at start-up", a
   const result = await runEntryPointUntilReady({ HOST: "127.0.0.1" });
   assert.match(result.stderr, /Auth mode: okta_check=off trust_cloud_run_iam=no connector_key=no public_url=none/);
 });
+
+test("exits at start-up when ALTDMP_MAX_REQUESTS_PER_MINUTE_PER_USER is not a positive integer", async () => {
+  const result = await runEntryPointUntilReady({ HOST: "127.0.0.1", ALTDMP_MAX_REQUESTS_PER_MINUTE_PER_USER: "0" });
+  assert.equal(result.exitCode, 1);
+  assert.match(result.stderr, /ALTDMP_MAX_REQUESTS_PER_MINUTE_PER_USER must be a positive integer, got "0"/);
+});

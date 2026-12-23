@@ -60,8 +60,11 @@ The MCP endpoint is `POST /mcp`. It is stateless: the server issues no `Mcp-Sess
 | `PORT` | `8080` | Port to bind |
 | `ALTDMP_MAX_ROWS` | not set | Largest `limit` sent to the API in one call. A larger `limit` is lowered to it, and a call without `limit` gets the API default of 20 or this value, whichever is smaller. |
 | `ALTDMP_MAX_REQUESTS_PER_MINUTE` | not set | Largest number of API requests per rolling minute for the whole process. Calls above it fail with a retry time. |
+| `ALTDMP_MAX_REQUESTS_PER_MINUTE_PER_USER` | `30` | HTTP only. Largest number of API requests per rolling minute for each Okta user, so one user cannot spend the shared budget. Calls above it fail with a message that names the wait in seconds. Service callers use only `ALTDMP_MAX_REQUESTS_PER_MINUTE`. |
 
-The two limits also apply on stdio. Use them when several callers share one API key: the API allows 320 requests per minute for each key.
+`ALTDMP_MAX_ROWS` and `ALTDMP_MAX_REQUESTS_PER_MINUTE` also apply on stdio. Use them when several callers share one API key: the API allows 320 requests per minute for each key.
+
+`POST /mcp` takes one JSON-RPC message per request. A JSON-RPC batch (a JSON array) is refused with `400` and the JSON-RPC error code `-32600`, so one HTTP request cannot fan out into many tool calls.
 
 **Without the `ALTDMP_OIDC_*` variables, the HTTP server does not authenticate callers, so it starts only on a loopback `HOST`** (`127.0.0.1`, `localhost` or `::1`), for local development, and prints a warning line. On any other `HOST`, such as `0.0.0.0`, it exits at start-up with `Refusing to serve HTTP on <host> without ALTDMP_OIDC_*`. There is no setting to turn this off. On the loopback interface the server rejects requests whose `Host` header is not local.
 

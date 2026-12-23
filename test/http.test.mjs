@@ -49,7 +49,7 @@ async function startMcp(stubApi, clientOptions, logEntries) {
   return startHttpServer({
     host: "127.0.0.1",
     port: 0,
-    buildServer: (onToolCall) => buildServer(altDmpClient, { onToolCall }),
+    buildServer: (serverOptions) => buildServer(altDmpClient, serverOptions),
     log: (entry) => logEntries.push(entry),
   });
 }

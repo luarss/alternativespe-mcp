@@ -9,10 +9,12 @@ import {
 } from "./auth-config.js";
 import { AltDmpClient } from "./client.js";
 import { startHttpServer } from "./http.js";
+import { PrincipalBudgets } from "./rate-budget.js";
 import { buildServer } from "./server.js";
 
 const DEFAULT_HTTP_PORT = 8080;
 const DEFAULT_HTTP_HOST = "127.0.0.1";
+const DEFAULT_MAX_REQUESTS_PER_MINUTE_PER_USER = 30;
 
 function positiveIntegerFromEnv(name: string): number | undefined {
   const raw = process.env[name];
@@ -71,7 +73,11 @@ async function main() {
   await startHttpServer({
     host,
     port,
-    buildServer: (onToolCall) => buildServer(client, { onToolCall }),
+    buildServer: (serverOptions) => buildServer(client, serverOptions),
+    userBudgets: new PrincipalBudgets(
+      positiveIntegerFromEnv("ALTDMP_MAX_REQUESTS_PER_MINUTE_PER_USER") ??
+        DEFAULT_MAX_REQUESTS_PER_MINUTE_PER_USER,
+    ),
     authenticate: authConfig ? createBearerAuthenticator(authConfig) : undefined,
     protectedResource: authConfig?.protectedResource,
     connectorKey: authConfig?.connectorKey,

@@ -14,6 +14,7 @@ export const ACTIVE_TOKEN = "okta-active-token";
 export const OTHER_CLIENT_TOKEN = "okta-other-client-token";
 export const INACTIVE_TOKEN = "okta-inactive-token";
 export const CACHED_TOKEN = "okta-cached-token";
+export const OTHER_USER_TOKEN = "okta-other-user-token";
 export const NOT_USER_ACCESS_TOKENS = {
   "okta-id-token": { token_type: undefined },
   "okta-refresh-token": { token_type: "refresh_token" },
@@ -69,6 +70,9 @@ function introspectionAnswer(token) {
   });
   if (token === ACTIVE_TOKEN || token === CACHED_TOKEN) return activeFor(CLIENT_ID);
   if (token === OTHER_CLIENT_TOKEN) return activeFor("another-client");
+  if (token === OTHER_USER_TOKEN) {
+    return activeFor(CLIENT_ID, { username: "other@example.com", uid: "00u000000000000001" });
+  }
   if (token in NOT_USER_ACCESS_TOKENS) return activeFor(CLIENT_ID, NOT_USER_ACCESS_TOKENS[token]);
   return { active: false };
 }
@@ -125,11 +129,16 @@ function startStubApi() {
   );
 }
 
-export function startMcpWithClient(altDmpClient, logEntries, { authenticate, protectedResource, connectorKey } = {}) {
+export function startMcpWithClient(
+  altDmpClient,
+  logEntries,
+  { authenticate, protectedResource, connectorKey, userBudgets } = {},
+) {
   return startHttpServer({
     host: "127.0.0.1",
     port: 0,
-    buildServer: (onToolCall) => buildServer(altDmpClient, { onToolCall }),
+    buildServer: (serverOptions) => buildServer(altDmpClient, serverOptions),
+    userBudgets,
     log: (entry) => logEntries.push(entry),
     authenticate,
     protectedResource,

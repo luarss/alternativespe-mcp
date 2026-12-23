@@ -8,7 +8,14 @@
 
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { AltDmpClient, AltDmpError, type ListParams, partnersPath } from "./client.js";
+import {
+  AltDmpClient,
+  AltDmpError,
+  type ListParams,
+  partnersPath,
+  type QueryParams,
+  type RequestScope,
+} from "./client.js";
 import {
   createIssueWithGh,
   feedbackBody,
@@ -17,6 +24,7 @@ import {
   isGhSubmissionEnabled,
   newIssueUrl,
 } from "./feedback.js";
+import type { RateBudget } from "./rate-budget.js";
 
 export const SERVER_NAME = "alternativespe-mcp";
 export const SERVER_VERSION = "0.2.1";
@@ -29,6 +37,19 @@ export interface ToolCallEvent {
 
 export interface BuildServerOptions {
   onToolCall?: (event: ToolCallEvent) => void;
+  callerBudget?: RateBudget;
+}
+
+interface ScopedApi {
+  get(path: string, query?: QueryParams): Promise<unknown>;
+  list(path: string, params?: ListParams): Promise<unknown>;
+}
+
+function scopedApi(client: AltDmpClient, scope: RequestScope): ScopedApi {
+  return {
+    get: (path, query) => client.get(path, query, scope),
+    list: (path, params) => client.list(path, params, scope),
+  };
 }
 
 const FEEDBACK_INSTRUCTIONS =
@@ -49,6 +70,7 @@ export function buildServer(client: AltDmpClient, options: BuildServerOptions = 
     { name: SERVER_NAME, version: SERVER_VERSION },
     { instructions: serverInstructions(client.maxRowsPerCall) },
   );
+  const api = scopedApi(client, { callerBudget: options.callerBudget });
 
   function logged<Args>(
     tool: string,
@@ -133,7 +155,7 @@ export function buildServer(client: AltDmpClient, options: BuildServerOptions = 
       { description, inputSchema: listShape },
       logged(name, async (args) => {
         try {
-          return ok(await client.list(path, toListParams(args)));
+          return ok(await api.list(path, toListParams(args)));
         } catch (err) {
           return fail(err);
         }
@@ -148,7 +170,7 @@ export function buildServer(client: AltDmpClient, options: BuildServerOptions = 
       { description, inputSchema: uuidShape },
       logged(name, async ({ uuid }) => {
         try {
-          return ok(await client.get(partnersPath(path, uuid)));
+          return ok(await api.get(partnersPath(path, uuid)));
         } catch (err) {
           return fail(err);
         }
@@ -239,7 +261,7 @@ export function buildServer(client: AltDmpClient, options: BuildServerOptions = 
     logged("search_investors", async ({ filters, search, ordering, limit, offset }) => {
       try {
         return ok(
-          await client.list("investors/", {
+          await api.list("investors/", {
             filters: withSearchCondition(filters, search),
             ordering,
             limit,
@@ -275,7 +297,7 @@ export function buildServer(client: AltDmpClient, options: BuildServerOptions = 
     },
     logged("get_reference_data", async ({ type, enum_categories }) => {
       try {
-        return ok(await client.get("reference-data/", { type, enum_categories }));
+        return ok(await api.get("reference-data/", { type, enum_categories }));
       } catch (err) {
         return fail(err);
       }
@@ -350,9 +372,9 @@ export function buildServer(client: AltDmpClient, options: BuildServerOptions = 
           if (!filterableRelatedResources.has(`${entity}/${resource}`)) {
             return fail(new Error(`filters is not supported for ${entity} ${resource}.`));
           }
-          return ok(await client.list(path, { filters, limit, offset }));
+          return ok(await api.list(path, { filters, limit, offset }));
         }
-        return ok(await client.get(path, { limit, offset }));
+        return ok(await api.get(path, { limit, offset }));
       } catch (err) {
         return fail(err);
       }
@@ -467,7 +489,7 @@ export function buildServer(client: AltDmpClient, options: BuildServerOptions = 
       }
       try {
         return ok(
-          await client.list(entry.path, {
+          await api.list(entry.path, {
             filters: { all: allConditions },
             ordering,
             limit,
