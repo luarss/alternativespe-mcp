@@ -6,7 +6,13 @@ import {
 } from "node:http";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import { type CallerAuthenticator, type CallerIdentity, serviceCaller } from "./auth.js";
+import {
+  type CallerAuthenticator,
+  type CallerIdentity,
+  type RejectionReason,
+  serviceCaller,
+} from "./auth.js";
+import { connectorKeyProblem } from "./connector-key.js";
 import {
   bearerChallenge,
   isMetadataPath,
@@ -23,10 +29,16 @@ export interface HttpServerOptions {
   log?: (entry: Record<string, unknown>) => void;
   authenticate?: CallerAuthenticator;
   protectedResource?: ProtectedResource;
+  connectorKey?: string;
 }
 
 type Rejection = Extract<CallerIdentity, { kind: "rejected" }>;
 
+const REASONS_WITHOUT_TOKEN_CHECK = new Set<RejectionReason>([
+  "missing_token",
+  "missing_connector_key",
+  "wrong_connector_key",
+]);
 const MCP_PATH = "/mcp";
 const HEALTH_PATH = "/health";
 const MAX_BODY_BYTES = 1_048_576;
@@ -64,7 +76,7 @@ function sendRejection(
     sendRpcError(response, 403, "The bearer token was not issued to this server's client.");
     return;
   }
-  const tokenWasSent = rejection.reason !== "missing_token";
+  const tokenWasSent = !REASONS_WITHOUT_TOKEN_CHECK.has(rejection.reason);
   sendRpcError(response, 401, "A valid bearer token is required.", {
     "WWW-Authenticate": bearerChallenge(protectedResource, tokenWasSent),
   });
@@ -74,6 +86,8 @@ async function identifyCaller(
   request: IncomingMessage,
   options: HttpServerOptions,
 ): Promise<CallerIdentity> {
+  const keyProblem = connectorKeyProblem(request.headers, options.connectorKey);
+  if (keyProblem) return { kind: "rejected", status: 401, reason: keyProblem };
   if (!options.authenticate) return serviceCaller(request.headers);
   return options.authenticate(request.headers);
 }

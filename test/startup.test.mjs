@@ -43,3 +43,69 @@ test("startHttpServer refuses a non-loopback host without an authenticator", asy
   );
   assert.match(outcome, /Refusing to serve HTTP on 0\.0\.0\.0 without an authenticator/);
 });
+
+const REFUSED_COMBINATIONS = [
+  {
+    env: { ...OIDC_ENV, ALTDMP_TRUST_CLOUD_RUN_IAM: "1", ALTDMP_PUBLIC_URL: "https://mcp.example.com/mcp" },
+    message: /ALTDMP_TRUST_CLOUD_RUN_IAM must not be set together with ALTDMP_PUBLIC_URL: a public service must never trust unverified Google tokens/,
+  },
+  {
+    env: { ...OIDC_ENV, ALTDMP_TRUST_CLOUD_RUN_IAM: "1", ALTDMP_CONNECTOR_KEY: "k" },
+    message: /ALTDMP_TRUST_CLOUD_RUN_IAM must not be set together with ALTDMP_CONNECTOR_KEY/,
+  },
+  {
+    env: { ALTDMP_CONNECTOR_KEY: "k" },
+    message: /Set the ALTDMP_OIDC_\* variables to use ALTDMP_CONNECTOR_KEY/,
+  },
+  {
+    env: { ALTDMP_PUBLIC_URL: "https://mcp.example.com/mcp" },
+    message: /Set the ALTDMP_OIDC_\* variables to use ALTDMP_PUBLIC_URL/,
+  },
+  {
+    env: { ALTDMP_TRUST_CLOUD_RUN_IAM: "1" },
+    message: /Set the ALTDMP_OIDC_\* variables to use ALTDMP_TRUST_CLOUD_RUN_IAM/,
+  },
+  {
+    env: { ...OIDC_ENV, ALTDMP_TRUST_CLOUD_RUN_IAM: "yes" },
+    message: /ALTDMP_TRUST_CLOUD_RUN_IAM must be 1 or unset/,
+  },
+];
+
+for (const { env, message } of REFUSED_COMBINATIONS) {
+  test(`exits at start-up for ${Object.keys(env).filter((name) => !name.startsWith("ALTDMP_OIDC")).join(" + ")}${"ALTDMP_OIDC_ISSUER" in env ? " with OIDC" : " without OIDC"}`, async () => {
+    const result = await runEntryPointUntilReady({ HOST: "127.0.0.1", ...env });
+    assert.equal(result.started, false);
+    assert.equal(result.exitCode, 1);
+    assert.match(result.stderr, message);
+  });
+}
+
+test("states the auth mode of the IAM-protected service at start-up", async () => {
+  const result = await runEntryPointUntilReady({ HOST: "0.0.0.0", ...OIDC_ENV, ALTDMP_TRUST_CLOUD_RUN_IAM: "1" });
+  assert.equal(result.started, true);
+  assert.match(
+    result.stderr,
+    /Auth mode: okta_check=https:\/\/okta\.example\.com trust_cloud_run_iam=yes connector_key=no public_url=none/,
+  );
+});
+
+test("states the auth mode of the public service at start-up and never prints the connector key", async () => {
+  const connectorKey = "secret-connector-key-value";
+  const result = await runEntryPointUntilReady({
+    HOST: "0.0.0.0",
+    ...OIDC_ENV,
+    ALTDMP_CONNECTOR_KEY: connectorKey,
+    ALTDMP_PUBLIC_URL: "https://mcp.example.com/mcp",
+  });
+  assert.equal(result.started, true);
+  assert.match(
+    result.stderr,
+    /Auth mode: okta_check=https:\/\/okta\.example\.com trust_cloud_run_iam=no connector_key=yes public_url=https:\/\/mcp\.example\.com\/mcp/,
+  );
+  assert.ok(!result.stderr.includes(connectorKey));
+});
+
+test("states the auth mode of an unauthenticated loopback server at start-up", async () => {
+  const result = await runEntryPointUntilReady({ HOST: "127.0.0.1" });
+  assert.match(result.stderr, /Auth mode: okta_check=off trust_cloud_run_iam=no connector_key=no public_url=none/);
+});

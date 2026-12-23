@@ -1,14 +1,6 @@
 import { createHash } from "node:crypto";
 import type { IncomingHttpHeaders } from "node:http";
-import { ABSENT, auditEmail, auditSubject, bearerPrincipal } from "./audit.js";
-import {
-  createGoogleVerifier,
-  type GoogleRejectionReason,
-  type GoogleVerifierOptions,
-  hasGoogleIssuer,
-  type ServiceTokenConfig,
-  type ServiceTokenVerifier,
-} from "./google.js";
+import { ABSENT, auditSubject, auditEmail, bearerPrincipal } from "./audit.js";
 import { unverifiedClaims } from "./jwt.js";
 import { secureUrl } from "./secure-url.js";
 
@@ -18,7 +10,13 @@ export type OktaRejectionReason =
   | "introspection_unreachable"
   | "introspection_error";
 
-export type RejectionReason = "missing_token" | OktaRejectionReason | GoogleRejectionReason;
+export type ConnectorKeyRejectionReason = "missing_connector_key" | "wrong_connector_key";
+
+export type RejectionReason =
+  | "missing_token"
+  | "google_not_trusted"
+  | OktaRejectionReason
+  | ConnectorKeyRejectionReason;
 
 export type CallerIdentity =
   | { kind: "service"; principal: string; onBehalfOf: string }
@@ -35,7 +33,7 @@ export interface OidcConfig {
 
 export interface BearerAuthConfig {
   oidc: OidcConfig;
-  serviceTokens?: ServiceTokenConfig;
+  trustCloudRunIam: boolean;
 }
 
 type IntrospectionResponse = Record<string, unknown>;
@@ -46,6 +44,7 @@ const OIDC_VARIABLES = {
   clientId: "ALTDMP_OIDC_CLIENT_ID",
   clientSecret: "ALTDMP_OIDC_CLIENT_SECRET",
 } as const;
+const GOOGLE_ISSUERS = new Set(["https://accounts.google.com", "accounts.google.com"]);
 const INTROSPECTION_PATH = "/oauth2/v1/introspect";
 const INTROSPECTION_TIMEOUT_MS = 5_000;
 const CACHE_TTL_MS = 60_000;
@@ -186,30 +185,26 @@ function createOktaCheck(config: OidcConfig): TokenCheck {
   };
 }
 
-async function checkServiceToken(
-  token: string,
-  headers: IncomingHttpHeaders,
-  verifyServiceToken: ServiceTokenVerifier | undefined,
-): Promise<CallerIdentity> {
-  if (!verifyServiceToken) return rejected(401, "google_not_configured");
-  const check = await verifyServiceToken(token);
-  if (!check.verified) return rejected(401, check.reason);
-  return { kind: "service", principal: auditEmail(check.email), onBehalfOf: onBehalfOf(headers) };
+function hasGoogleIssuer(token: string): boolean {
+  const issuer = unverifiedClaims(token)?.iss;
+  return typeof issuer === "string" && GOOGLE_ISSUERS.has(issuer);
 }
 
-export function createBearerAuthenticator(
-  config: BearerAuthConfig,
-  googleOptions: GoogleVerifierOptions = {},
-): CallerAuthenticator {
+function checkedByCloudRunIam(headers: IncomingHttpHeaders): boolean {
+  return headers["x-serverless-authorization"] === undefined;
+}
+
+function googleCaller(headers: IncomingHttpHeaders, trustCloudRunIam: boolean): CallerIdentity {
+  if (!trustCloudRunIam || !checkedByCloudRunIam(headers)) return rejected(401, "google_not_trusted");
+  return serviceCaller(headers);
+}
+
+export function createBearerAuthenticator(config: BearerAuthConfig): CallerAuthenticator {
   const checkUserToken = createOktaCheck(config.oidc);
-  const verifyServiceToken =
-    config.serviceTokens && createGoogleVerifier(config.serviceTokens, googleOptions);
   return async (headers) => {
     const token = bearerToken(headers.authorization);
     if (!token) return rejected(401, "missing_token");
-    if (hasGoogleIssuer(unverifiedClaims(token))) {
-      return checkServiceToken(token, headers, verifyServiceToken);
-    }
+    if (hasGoogleIssuer(token)) return googleCaller(headers, config.trustCloudRunIam);
     return checkUserToken(token);
   };
 }

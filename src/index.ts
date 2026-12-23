@@ -2,6 +2,7 @@
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { createBearerAuthenticator } from "./auth.js";
 import {
+  authModeLine,
   type HttpAuthConfig,
   httpAuthConfigFromEnv,
   refuseUnauthenticatedPublicHost,
@@ -37,17 +38,8 @@ function reportAuthConfig(config: HttpAuthConfig | undefined): void {
       "Warning: ALTDMP_OIDC_* is not set. Callers are not authenticated; " +
         "this is only allowed on a loopback HOST for local development.",
     );
-    return;
   }
-  console.error(`Checking non-Google bearer tokens with ${config.oidc.issuer}`);
-  console.error(
-    config.serviceTokens
-      ? `Verifying Google service tokens for audience ${config.serviceTokens.audience}`
-      : "Refusing Google service tokens: ALTDMP_SERVICE_AUDIENCE and ALTDMP_SERVICE_CALLERS are not set",
-  );
-  if (config.protectedResource) {
-    console.error(`Publishing OAuth resource metadata for ${config.protectedResource.resource}`);
-  }
+  console.error(authModeLine(config));
 }
 
 async function main() {
@@ -82,6 +74,7 @@ async function main() {
     buildServer: (onToolCall) => buildServer(client, { onToolCall }),
     authenticate: authConfig ? createBearerAuthenticator(authConfig) : undefined,
     protectedResource: authConfig?.protectedResource,
+    connectorKey: authConfig?.connectorKey,
   });
   console.error(`alternativespe-mcp server running on http://${host}:${port}/mcp`);
 }

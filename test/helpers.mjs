@@ -1,5 +1,4 @@
 import { spawn, spawnSync } from "node:child_process";
-import { generateKeyPairSync, sign } from "node:crypto";
 import { createServer } from "node:http";
 import net from "node:net";
 import { fileURLToPath } from "node:url";
@@ -15,9 +14,8 @@ export const ACTIVE_TOKEN = "okta-active-token";
 export const OTHER_CLIENT_TOKEN = "okta-other-client-token";
 export const INACTIVE_TOKEN = "okta-inactive-token";
 export const CACHED_TOKEN = "okta-cached-token";
-export const SERVICE_AUDIENCE = "https://mcp.example.com";
 export const SERVICE_CALLER = "caller@example.iam.gserviceaccount.com";
-export const SIGNING_KEY_ID = "test-key-1";
+export const CONNECTOR_KEY = "test-connector-key-0123456789";
 const ENTRY_POINT = fileURLToPath(new URL("../dist/index.js", import.meta.url));
 const RAW_REQUEST_TIMEOUT_MS = 2_000;
 const ENTRY_POINT_TIMEOUT_MS = 10_000;
@@ -88,60 +86,12 @@ export function oidcConfig(oktaServer) {
   };
 }
 
-export function serviceTokenConfig() {
-  return { audience: SERVICE_AUDIENCE, callers: new Set([SERVICE_CALLER]) };
-}
-
-export function generateSigningKey(kid = SIGNING_KEY_ID) {
-  const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
-  return {
-    kid,
-    privateKey,
-    publicKey,
-    jwk: { ...publicKey.export({ format: "jwk" }), kid, alg: "RS256", use: "sig" },
-  };
-}
-
-export function startFakeGoogleCerts(certs) {
-  return listen(
-    createServer((request, response) => {
-      request.resume();
-      certs.requests += 1;
-      if (certs.status !== 200) {
-        response.writeHead(certs.status);
-        response.end();
-        return;
-      }
-      const headers = { "Content-Type": "application/json" };
-      if (certs.cacheControl) headers["Cache-Control"] = certs.cacheControl;
-      response.writeHead(200, headers);
-      response.end(JSON.stringify({ keys: certs.keys.map((signingKey) => signingKey.jwk) }));
-    }),
-  );
-}
-
-export function certsUrl(certsServer) {
-  return `http://127.0.0.1:${certsServer.address().port}/oauth2/v3/certs`;
-}
-
-export function signedToken(claims, signingKey, header = {}) {
-  const signingInput = `${base64urlJson({ alg: "RS256", kid: signingKey.kid, typ: "JWT", ...header })}.${base64urlJson(claims)}`;
-  const signature = sign("RSA-SHA256", Buffer.from(signingInput), signingKey.privateKey);
-  return `${signingInput}.${signature.toString("base64url")}`;
-}
-
-export function serviceClaims(overrides = {}, nowMs = Date.now()) {
-  const nowSeconds = Math.floor(nowMs / 1000);
-  return {
+export function googleIdToken(claims = {}) {
+  return `${base64urlJson({ alg: "RS256", kid: "k" })}.${base64urlJson({
     iss: "https://accounts.google.com",
-    aud: SERVICE_AUDIENCE,
-    sub: "107000000000000000001",
     email: SERVICE_CALLER,
-    email_verified: true,
-    iat: nowSeconds,
-    exp: nowSeconds + 3600,
-    ...overrides,
-  };
+    ...claims,
+  })}.SIGNATURE_REMOVED_BY_GOOGLE`;
 }
 
 export function bearer(token) {
@@ -164,7 +114,7 @@ function startStubApi() {
   );
 }
 
-export function startMcpWithClient(altDmpClient, logEntries, { authenticate, protectedResource } = {}) {
+export function startMcpWithClient(altDmpClient, logEntries, { authenticate, protectedResource, connectorKey } = {}) {
   return startHttpServer({
     host: "127.0.0.1",
     port: 0,
@@ -172,16 +122,21 @@ export function startMcpWithClient(altDmpClient, logEntries, { authenticate, pro
     log: (entry) => logEntries.push(entry),
     authenticate,
     protectedResource,
+    connectorKey,
   });
 }
 
-export async function startMcp({ authenticate, logEntries, protectedResource }) {
+export async function startMcp({ authenticate, logEntries, protectedResource, connectorKey }) {
   const stubApi = await startStubApi();
   const altDmpClient = new AltDmpClient({
     apiKey: "stub",
     baseUrl: `http://127.0.0.1:${stubApi.address().port}/v3`,
   });
-  const mcpServer = await startMcpWithClient(altDmpClient, logEntries, { authenticate, protectedResource });
+  const mcpServer = await startMcpWithClient(altDmpClient, logEntries, {
+    authenticate,
+    protectedResource,
+    connectorKey,
+  });
   mcpServer.on("close", () => stubApi.close());
   return mcpServer;
 }
