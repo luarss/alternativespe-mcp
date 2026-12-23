@@ -7,6 +7,12 @@ import {
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { type CallerAuthenticator, type CallerIdentity, serviceCaller } from "./auth.js";
+import {
+  bearerChallenge,
+  isMetadataPath,
+  metadataDocument,
+  type ProtectedResource,
+} from "./protected-resource.js";
 import type { ToolCallEvent } from "./server.js";
 
 export interface HttpServerOptions {
@@ -15,6 +21,7 @@ export interface HttpServerOptions {
   buildServer: (onToolCall: (event: ToolCallEvent) => void) => McpServer;
   log?: (entry: Record<string, unknown>) => void;
   authenticate?: CallerAuthenticator;
+  protectedResource?: ProtectedResource;
 }
 
 type Rejection = Extract<CallerIdentity, { kind: "rejected" }>;
@@ -22,6 +29,7 @@ type Rejection = Extract<CallerIdentity, { kind: "rejected" }>;
 const MCP_PATH = "/mcp";
 const HEALTH_PATH = "/health";
 const MAX_BODY_BYTES = 1_048_576;
+const METADATA_CACHE_CONTROL = "public, max-age=3600";
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1"]);
 
 function logToStderr(entry: Record<string, unknown>): void {
@@ -47,13 +55,18 @@ function sendRpcError(
   sendJson(response, status, { jsonrpc: "2.0", error: { code: -32000, message }, id: null }, extraHeaders);
 }
 
-function sendRejection(response: ServerResponse, rejection: Rejection): void {
+function sendRejection(
+  response: ServerResponse,
+  rejection: Rejection,
+  protectedResource: ProtectedResource | undefined,
+): void {
   if (rejection.status === 403) {
     sendRpcError(response, 403, "The bearer token was not issued to this server's client.");
     return;
   }
+  const tokenWasSent = rejection.reason !== "missing_token";
   sendRpcError(response, 401, "A valid bearer token is required.", {
-    "WWW-Authenticate": 'Bearer error="invalid_token"',
+    "WWW-Authenticate": bearerChallenge(protectedResource, tokenWasSent),
   });
 }
 
@@ -95,7 +108,7 @@ async function handleMcpPost(
   if (caller.kind === "rejected") {
     request.resume();
     log({ severity: "WARNING", message: `bearer token rejected: ${caller.reason}`, status: caller.status });
-    sendRejection(response, caller);
+    sendRejection(response, caller, options.protectedResource);
     return;
   }
   let body: unknown;
@@ -134,6 +147,13 @@ export function startHttpServer(options: HttpServerOptions): Promise<Server> {
     const path = new URL(request.url ?? "/", "http://localhost").pathname;
     if (path === HEALTH_PATH && request.method === "GET") {
       sendJson(response, 200, { status: "ok" });
+      return;
+    }
+    const { protectedResource } = options;
+    if (protectedResource && request.method === "GET" && isMetadataPath(path)) {
+      sendJson(response, 200, metadataDocument(protectedResource), {
+        "Cache-Control": METADATA_CACHE_CONTROL,
+      });
       return;
     }
     if (path !== MCP_PATH) {

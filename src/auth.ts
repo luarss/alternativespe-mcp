@@ -1,13 +1,24 @@
 import { createHash } from "node:crypto";
 import type { IncomingHttpHeaders } from "node:http";
 import { ABSENT, auditEmail, auditSubject, bearerPrincipal } from "./audit.js";
+import {
+  createGoogleVerifier,
+  type GoogleRejectionReason,
+  type GoogleVerifierOptions,
+  hasGoogleIssuer,
+  type ServiceTokenConfig,
+  type ServiceTokenVerifier,
+} from "./google.js";
+import { unverifiedClaims } from "./jwt.js";
+import { secureUrl } from "./secure-url.js";
 
-export type RejectionReason =
-  | "missing_token"
+export type OktaRejectionReason =
   | "inactive"
   | "wrong_client"
   | "introspection_unreachable"
   | "introspection_error";
+
+export type RejectionReason = "missing_token" | OktaRejectionReason | GoogleRejectionReason;
 
 export type CallerIdentity =
   | { kind: "service"; principal: string; onBehalfOf: string }
@@ -22,15 +33,19 @@ export interface OidcConfig {
   clientSecret: string;
 }
 
+export interface BearerAuthConfig {
+  oidc: OidcConfig;
+  serviceTokens?: ServiceTokenConfig;
+}
+
 type IntrospectionResponse = Record<string, unknown>;
+type TokenCheck = (token: string) => Promise<CallerIdentity>;
 
 const OIDC_VARIABLES = {
   issuer: "ALTDMP_OIDC_ISSUER",
   clientId: "ALTDMP_OIDC_CLIENT_ID",
   clientSecret: "ALTDMP_OIDC_CLIENT_SECRET",
 } as const;
-const GOOGLE_ISSUERS = new Set(["https://accounts.google.com", "accounts.google.com"]);
-const LOOPBACK_HOSTNAMES = new Set(["127.0.0.1", "localhost", "[::1]"]);
 const INTROSPECTION_PATH = "/oauth2/v1/introspect";
 const INTROSPECTION_TIMEOUT_MS = 5_000;
 const CACHE_TTL_MS = 60_000;
@@ -54,25 +69,20 @@ export function oidcConfigFromEnv(env: NodeJS.ProcessEnv): OidcConfig | undefine
 }
 
 function checkedIssuer(raw: string): string {
-  let url: URL;
-  try {
-    url = new URL(raw);
-  } catch {
-    throw new Error(`${OIDC_VARIABLES.issuer} must be a URL, got "${raw}".`);
-  }
-  const isLoopbackHttp = url.protocol === "http:" && LOOPBACK_HOSTNAMES.has(url.hostname);
-  if (url.protocol !== "https:" && !isLoopbackHttp) {
-    throw new Error(`${OIDC_VARIABLES.issuer} must use https, got "${raw}".`);
-  }
+  secureUrl(OIDC_VARIABLES.issuer, raw);
   return raw.replace(/\/+$/, "");
 }
 
+function onBehalfOf(headers: IncomingHttpHeaders): string {
+  const header = headers["x-on-behalf-of"];
+  return auditEmail(Array.isArray(header) ? header[0] : header);
+}
+
 export function serviceCaller(headers: IncomingHttpHeaders): CallerIdentity {
-  const onBehalfOf = headers["x-on-behalf-of"];
   return {
     kind: "service",
     principal: bearerPrincipal(headers.authorization),
-    onBehalfOf: auditEmail(Array.isArray(onBehalfOf) ? onBehalfOf[0] : onBehalfOf),
+    onBehalfOf: onBehalfOf(headers),
   };
 }
 
@@ -82,22 +92,6 @@ function rejected(status: 401 | 403, reason: RejectionReason): CallerIdentity {
 
 function bearerToken(authorization: string | undefined): string | undefined {
   return authorization?.match(/^Bearer\s+(\S+)\s*$/i)?.[1];
-}
-
-function unverifiedIssuer(token: string): unknown {
-  const payloadSegment = token.split(".")[1];
-  if (!payloadSegment) return undefined;
-  try {
-    return JSON.parse(Buffer.from(payloadSegment, "base64url").toString("utf8"))?.iss;
-  } catch {
-    return undefined;
-  }
-}
-
-function isServiceCall(token: string, headers: IncomingHttpHeaders): boolean {
-  const issuer = unverifiedIssuer(token);
-  const isGoogleToken = typeof issuer === "string" && GOOGLE_ISSUERS.has(issuer);
-  return isGoogleToken && headers["x-serverless-authorization"] === undefined;
 }
 
 function tokenDigest(token: string): string {
@@ -177,12 +171,9 @@ class IdentityCache {
   }
 }
 
-export function createOktaAuthenticator(config: OidcConfig): CallerAuthenticator {
+function createOktaCheck(config: OidcConfig): TokenCheck {
   const cache = new IdentityCache();
-  return async (headers) => {
-    const token = bearerToken(headers.authorization);
-    if (!token) return rejected(401, "missing_token");
-    if (isServiceCall(token, headers)) return serviceCaller(headers);
+  return async (token) => {
     const cacheKey = tokenDigest(token);
     const cachedIdentity = cache.get(cacheKey);
     if (cachedIdentity) return cachedIdentity;
@@ -192,5 +183,33 @@ export function createOktaAuthenticator(config: OidcConfig): CallerAuthenticator
     const identity = identityFromIntrospection(introspection, config);
     if (identity.kind === "user") cache.set(cacheKey, identity, cacheExpiry(introspection, checkedAtMs));
     return identity;
+  };
+}
+
+async function checkServiceToken(
+  token: string,
+  headers: IncomingHttpHeaders,
+  verifyServiceToken: ServiceTokenVerifier | undefined,
+): Promise<CallerIdentity> {
+  if (!verifyServiceToken) return rejected(401, "google_not_configured");
+  const check = await verifyServiceToken(token);
+  if (!check.verified) return rejected(401, check.reason);
+  return { kind: "service", principal: auditEmail(check.email), onBehalfOf: onBehalfOf(headers) };
+}
+
+export function createBearerAuthenticator(
+  config: BearerAuthConfig,
+  googleOptions: GoogleVerifierOptions = {},
+): CallerAuthenticator {
+  const checkUserToken = createOktaCheck(config.oidc);
+  const verifyServiceToken =
+    config.serviceTokens && createGoogleVerifier(config.serviceTokens, googleOptions);
+  return async (headers) => {
+    const token = bearerToken(headers.authorization);
+    if (!token) return rejected(401, "missing_token");
+    if (hasGoogleIssuer(unverifiedClaims(token))) {
+      return checkServiceToken(token, headers, verifyServiceToken);
+    }
+    return checkUserToken(token);
   };
 }

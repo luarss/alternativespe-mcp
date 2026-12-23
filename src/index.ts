@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { createOktaAuthenticator, oidcConfigFromEnv } from "./auth.js";
+import { createBearerAuthenticator } from "./auth.js";
+import { type HttpAuthConfig, httpAuthConfigFromEnv } from "./auth-config.js";
 import { AltDmpClient } from "./client.js";
 import { startHttpServer } from "./http.js";
 import { buildServer } from "./server.js";
@@ -26,6 +27,18 @@ function transportFromEnv(): "stdio" | "http" {
   return transport;
 }
 
+function reportAuthConfig(config: HttpAuthConfig): void {
+  console.error(`Checking non-Google bearer tokens with ${config.oidc.issuer}`);
+  console.error(
+    config.serviceTokens
+      ? `Verifying Google service tokens for audience ${config.serviceTokens.audience}`
+      : "Refusing Google service tokens: ALTDMP_SERVICE_AUDIENCE and ALTDMP_SERVICE_CALLERS are not set",
+  );
+  if (config.protectedResource) {
+    console.error(`Publishing OAuth resource metadata for ${config.protectedResource.resource}`);
+  }
+}
+
 async function main() {
   const transport = transportFromEnv();
   const apiKey = process.env.ALTDMP_API_KEY;
@@ -47,17 +60,18 @@ async function main() {
     return;
   }
 
-  const oidcConfig = oidcConfigFromEnv(process.env);
+  const authConfig = httpAuthConfigFromEnv(process.env);
   const host = process.env.HOST ?? DEFAULT_HTTP_HOST;
   const port = positiveIntegerFromEnv("PORT") ?? DEFAULT_HTTP_PORT;
   await startHttpServer({
     host,
     port,
     buildServer: (onToolCall) => buildServer(client, { onToolCall }),
-    authenticate: oidcConfig ? createOktaAuthenticator(oidcConfig) : undefined,
+    authenticate: authConfig ? createBearerAuthenticator(authConfig) : undefined,
+    protectedResource: authConfig?.protectedResource,
   });
   console.error(`alternativespe-mcp server running on http://${host}:${port}/mcp`);
-  if (oidcConfig) console.error(`Checking non-Google bearer tokens with ${oidcConfig.issuer}`);
+  if (authConfig) reportAuthConfig(authConfig);
 }
 
 main().catch((err) => {

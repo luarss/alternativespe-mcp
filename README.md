@@ -63,32 +63,68 @@ The two limits also apply on stdio. Use them when several callers share one API 
 
 **Without the `ALTDMP_OIDC_*` variables, the HTTP server does not authenticate callers.** Anyone who can reach it can spend your API quota. Keep it on the loopback interface, or put it behind a layer that authenticates each request, such as Cloud Run with `--no-allow-unauthenticated`. On the loopback interface the server rejects requests whose `Host` header is not local.
 
-Each tool call writes one JSON line to stderr: the tool name, the result, the duration, `sub` and `obo`. For a service caller, `sub` is the `email` claim of the bearer token (or its `sub` claim if it has no `email`) and `obo` is the `X-On-Behalf-Of` header. The line never contains the tool arguments or the returned data. The server does not verify a service caller's token, so `sub` is correct only when the layer in front has verified it. `obo` is supplied by the caller and gives no access.
+Each tool call writes one JSON line to stderr: the tool name, the result, the duration, `sub` and `obo`. The line never contains the tool arguments or the returned data. Without the `ALTDMP_OIDC_*` variables, `sub` is the `email` claim of the bearer token (or its `sub` claim if it has no `email`) and `obo` is the `X-On-Behalf-Of` header. In that mode the server does not verify the token, so `sub` is correct only when the layer in front has verified it. `obo` is supplied by the caller and gives no access.
 
-### Check user tokens with Okta
+### Check tokens
 
-Set these three variables to make the server check end-user tokens, for example the Okta access token that Gemini Enterprise sends in `Authorization`:
+Set the three `ALTDMP_OIDC_*` variables to make the server check every bearer token itself. The other variables in this table need them: if one is set without them, the server exits at start-up.
 
 | Variable | Meaning |
 |----------|---------|
 | `ALTDMP_OIDC_ISSUER` | Okta org URL, such as `https://example.okta.com`. Must be `https` (`http` only for a loopback host). |
-| `ALTDMP_OIDC_CLIENT_ID` | Client ID of the Okta app that issues the tokens. Tokens issued to another client are refused. |
+| `ALTDMP_OIDC_CLIENT_ID` | Client ID of the Okta app that issues user tokens. Tokens issued to another client are refused. |
 | `ALTDMP_OIDC_CLIENT_SECRET` | Client secret of that app, used to call introspection. |
+| `ALTDMP_SERVICE_AUDIENCE` | Exact `aud` that Google ID tokens of service callers must carry, such as `https://alternatives-mcp-example-as.a.run.app`. |
+| `ALTDMP_SERVICE_CALLERS` | Comma-separated service account emails allowed to call as a service, such as `caller@example.iam.gserviceaccount.com`. Compared without regard to case. |
+| `ALTDMP_PUBLIC_URL` | The MCP endpoint URL as users enter it in Claude, such as `https://alternatives-mcp-example-as.a.run.app/mcp`. Must be `https` (`http` only for a loopback host). Turns on OAuth discovery, see below. |
 
-Set all three or none. If only some are set, the server exits at start-up and names the missing ones. With none set, the server behaves as described above.
+Set all three `ALTDMP_OIDC_*` or none, and both `ALTDMP_SERVICE_*` or neither. If only part of a group is set, the server exits at start-up and names the missing variables. With no `ALTDMP_OIDC_*` set, the server behaves as described above.
 
-With all three set, the server sorts each `POST /mcp` request by its `Authorization: Bearer` token:
+With `ALTDMP_OIDC_*` set, the server sorts each `POST /mcp` request by its `Authorization: Bearer` token:
 
-- **Service caller**: the token is a JWT whose `iss` claim is `https://accounts.google.com` or `accounts.google.com`, and the request has no `X-Serverless-Authorization` header. The server trusts the layer in front (Cloud Run IAM) to have verified it, never sends it to Okta, and logs it as above.
+- **Service caller**: the token is a JWT whose `iss` claim is `https://accounts.google.com` or `accounts.google.com`. The server verifies it itself and never sends it to Okta. The header must have `alg` `RS256` and a `kid` from Google's keys at `https://www.googleapis.com/oauth2/v3/certs`, and the signature must match that key. `exp` must be in the future and `iat` and `nbf` not in the future, each with 60 seconds of clock skew. `aud` must equal `ALTDMP_SERVICE_AUDIENCE`, `email_verified` must be `true`, and `email` must be in `ALTDMP_SERVICE_CALLERS`. The `X-Serverless-Authorization` header does not change this. The audit line has `sub` set to the verified `email` and `obo` set to the `X-On-Behalf-Of` header. Without the `ALTDMP_SERVICE_*` pair, every Google token is refused.
 - **User**: any other token. The server checks it with Okta token introspection (`POST <issuer>/oauth2/v1/introspect`, HTTP Basic with the client ID and secret, 5 s timeout). An active token issued to `ALTDMP_OIDC_CLIENT_ID` is accepted. The audit line has `sub` set to the Okta `username` (or the token's `sub` if `username` is empty) and `obo` set to `-`: `X-On-Behalf-Of` is ignored. The result is kept in memory for at most 60 seconds and never past the token's `exp`, so repeated calls with the same token do not call Okta each time.
+
+The server keeps Google's keys in memory for the `max-age` of their `Cache-Control` header (1 hour if there is none). For an unknown `kid` it fetches the keys again, but at most once a minute. Each fetch has a 5 s timeout and does not follow redirects.
 
 | Case | Status |
 |------|--------|
-| No bearer token | `401` with `WWW-Authenticate: Bearer error="invalid_token"` |
-| Token inactive, or Okta unreachable, slow or failing | `401` with `WWW-Authenticate: Bearer error="invalid_token"` |
-| Token active but issued to another client | `403` |
+| No bearer token | `401` |
+| Token inactive, Google token not verified, or Okta or Google's keys unreachable, slow or failing | `401` |
+| Okta token active but issued to another client | `403` |
 
-Each refusal writes a `WARNING` line `bearer token rejected: <reason>`, where the reason is one of `missing_token`, `inactive`, `wrong_client`, `introspection_unreachable` or `introspection_error`. The token itself is never logged. `GET /health` needs no token.
+Each `401` has a `WWW-Authenticate` header. Without `ALTDMP_PUBLIC_URL` it is `Bearer error="invalid_token"`. With it, see [Add to Claude](#add-to-claude).
+
+Each refusal writes a `WARNING` line `bearer token rejected: <reason>`. The reason is one of:
+
+- `missing_token`
+- Okta: `inactive`, `wrong_client`, `introspection_unreachable`, `introspection_error`
+- Google: `google_not_configured` (no `ALTDMP_SERVICE_*` pair), `google_malformed`, `google_algorithm` (not `RS256`), `google_unknown_key`, `google_keys_unreachable`, `google_signature`, `google_issuer`, `google_expired`, `google_not_yet_valid`, `google_audience`, `google_email_unverified`, `google_caller` (email not in `ALTDMP_SERVICE_CALLERS`)
+
+The token itself is never logged. `GET /health` needs no token.
+
+### Add to Claude
+
+Staff can add the server as a custom connector in claude.ai or Claude Desktop. Claude signs the user in with Okta and sends the user's Okta access token, which the server checks as a **User** token above.
+
+1. In the Okta app of `ALTDMP_OIDC_CLIENT_ID`, add the sign-in redirect URI `https://claude.ai/api/mcp/auth_callback`.
+2. Set `ALTDMP_PUBLIC_URL` to the MCP endpoint URL, including `/mcp`.
+3. In Claude, add a custom connector with that URL. Under the advanced settings, choose OAuth with your own OAuth client, and enter the client ID and secret of that Okta app.
+
+With `ALTDMP_PUBLIC_URL` set, the server publishes [OAuth protected resource metadata](https://www.rfc-editor.org/rfc/rfc9728) without authentication at `GET /.well-known/oauth-protected-resource` and `GET /.well-known/oauth-protected-resource/mcp`:
+
+```json
+{
+  "resource": "<ALTDMP_PUBLIC_URL>",
+  "authorization_servers": ["<ALTDMP_OIDC_ISSUER>"],
+  "scopes_supported": ["openid", "profile", "email"],
+  "bearer_methods_supported": ["header"]
+}
+```
+
+Each `401` from `/mcp` then has `WWW-Authenticate: Bearer resource_metadata="<origin of ALTDMP_PUBLIC_URL>/.well-known/oauth-protected-resource"`. If the request had a token, the header also has `error="invalid_token"`. Claude reads the metadata to find Okta and the scopes to request.
+
+Claude's requests come from Anthropic's cloud, not from the user's computer, so the endpoint must be reachable from the internet. On Cloud Run that means the invoker IAM check is off, and this server's checks are the only gate. Set all of the variables above, including the `ALTDMP_SERVICE_*` pair for service callers, before you turn the invoker check off.
 
 ## Feedback
 
