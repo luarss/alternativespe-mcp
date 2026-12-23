@@ -5,29 +5,30 @@ import { IntrospectionGate } from "./introspection-gate.js";
 import { unverifiedClaims } from "./jwt.js";
 import { secureUrl } from "./secure-url.js";
 
-export type OktaRejectionReason =
-  | "malformed_token"
-  | "introspection_busy"
-  | "inactive"
-  | "not_user_access_token"
-  | "wrong_client"
-  | "introspection_unreachable"
-  | "introspection_error";
+export type OktaRejectionReason = "malformed_token" | "inactive" | "not_user_access_token" | "wrong_client";
 
 export type ConnectorKeyRejectionReason = "missing_connector_key" | "wrong_connector_key";
 
-export type RejectionReason =
+export type TokenRejectionReason =
   | "missing_token"
   | "google_not_trusted"
   | OktaRejectionReason
   | ConnectorKeyRejectionReason;
+
+export type UnavailableReason = "introspection_busy" | "introspection_unreachable" | "introspection_error";
+
+export type RejectionReason = TokenRejectionReason | UnavailableReason;
+
+export type CallerRejection =
+  | { kind: "rejected"; status: 401 | 403; reason: TokenRejectionReason }
+  | { kind: "rejected"; status: 503; reason: UnavailableReason; retryAfterSeconds: number };
 
 export type AuthenticatedBy = "okta" | "google" | "none";
 
 export type CallerIdentity =
   | { kind: "service"; principal: string; onBehalfOf: string; authenticatedBy: "google" | "none" }
   | { kind: "user"; principal: string; onBehalfOf: typeof ABSENT; authenticatedBy: "okta" }
-  | { kind: "rejected"; status: 401 | 403; reason: RejectionReason };
+  | CallerRejection;
 
 export type CallerAuthenticator = (headers: IncomingHttpHeaders) => Promise<CallerIdentity>;
 
@@ -43,6 +44,7 @@ export interface BearerAuthConfig {
 }
 
 type IntrospectionResponse = Record<string, unknown>;
+type IntrospectionOutcome = { kind: "answered"; introspection: IntrospectionResponse } | CallerRejection;
 type TokenCheck = (token: string) => Promise<CallerIdentity>;
 
 const OIDC_VARIABLES = {
@@ -56,6 +58,7 @@ const INTROSPECTION_TIMEOUT_MS = 5_000;
 const CACHE_TTL_MS = 60_000;
 const CACHE_MAX_ENTRIES = 1_000;
 const REFUSAL_CACHE_TTL_MS = 60_000;
+const UNAVAILABLE_RETRY_SECONDS = 5;
 const MAX_INTROSPECTIONS_PER_MINUTE = 60;
 const MAX_CONCURRENT_INTROSPECTIONS = 8;
 const WELL_FORMED_TOKEN = /^[A-Za-z0-9_.-]{1,4096}$/;
@@ -100,8 +103,12 @@ export function serviceCaller(
   };
 }
 
-function rejected(status: 401 | 403, reason: RejectionReason): CallerIdentity {
+function rejected(status: 401 | 403, reason: TokenRejectionReason): CallerRejection {
   return { kind: "rejected", status, reason };
+}
+
+function unavailable(reason: UnavailableReason, retryAfterSeconds: number): CallerRejection {
+  return { kind: "rejected", status: 503, reason, retryAfterSeconds };
 }
 
 function bearerToken(authorization: string | undefined): string | undefined {
@@ -115,7 +122,7 @@ function tokenDigest(token: string): string {
 async function introspect(
   config: OidcConfig,
   token: string,
-): Promise<IntrospectionResponse | RejectionReason> {
+): Promise<IntrospectionResponse | UnavailableReason> {
   const credentials = Buffer.from(`${config.clientId}:${config.clientSecret}`).toString("base64");
   let response: Response;
   try {
@@ -202,10 +209,13 @@ async function gatedIntrospection(
   gate: IntrospectionGate,
   config: OidcConfig,
   token: string,
-): Promise<IntrospectionResponse | RejectionReason> {
-  if (!gate.tryEnter()) return "introspection_busy";
+): Promise<IntrospectionOutcome> {
+  if (!gate.tryEnter()) return unavailable("introspection_busy", gate.retryInSeconds());
   try {
-    return await introspect(config, token);
+    const introspection = await introspect(config, token);
+    return typeof introspection === "string"
+      ? unavailable(introspection, UNAVAILABLE_RETRY_SECONDS)
+      : { kind: "answered", introspection };
   } finally {
     gate.leave();
   }
@@ -220,8 +230,9 @@ function createOktaCheck(config: OidcConfig): TokenCheck {
     const cachedIdentity = acceptedTokens.get(cacheKey) ?? refusedTokens.get(cacheKey);
     if (cachedIdentity) return cachedIdentity;
     const checkedAtMs = Date.now();
-    const introspection = await gatedIntrospection(gate, config, token);
-    if (typeof introspection === "string") return rejected(401, introspection);
+    const outcome = await gatedIntrospection(gate, config, token);
+    if (outcome.kind === "rejected") return outcome;
+    const { introspection } = outcome;
     const identity = identityFromIntrospection(introspection, config);
     if (identity.kind === "user") {
       acceptedTokens.set(cacheKey, identity, cacheExpiry(introspection, checkedAtMs));

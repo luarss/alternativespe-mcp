@@ -9,6 +9,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import {
   type CallerAuthenticator,
   type CallerIdentity,
+  type CallerRejection,
   type RejectionReason,
   serviceCaller,
 } from "./auth.js";
@@ -33,8 +34,6 @@ export interface HttpServerOptions {
   protectedResource?: ProtectedResource;
   connectorKey?: string;
 }
-
-type Rejection = Extract<CallerIdentity, { kind: "rejected" }>;
 
 const REASONS_WITHOUT_TOKEN_CHECK = new Set<RejectionReason>([
   "missing_token",
@@ -76,9 +75,15 @@ function sendRpcError(
 
 function sendRejection(
   response: ServerResponse,
-  rejection: Rejection,
+  rejection: CallerRejection,
   protectedResource: ProtectedResource | undefined,
 ): void {
+  if (rejection.status === 503) {
+    sendRpcError(response, 503, "The bearer token could not be checked now. Retry later.", {
+      "Retry-After": String(rejection.retryAfterSeconds),
+    });
+    return;
+  }
   if (rejection.status === 403) {
     sendRpcError(response, 403, "The bearer token was not issued to this server's client.");
     return;

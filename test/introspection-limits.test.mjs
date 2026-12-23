@@ -80,13 +80,20 @@ test("remembers a refused token and does not call Okta for it again", async () =
   server.close();
 });
 
-test(`calls Okta at most ${INTROSPECTIONS_PER_MINUTE} times a minute and refuses the rest as introspection_busy`, async () => {
+test(`calls Okta at most ${INTROSPECTIONS_PER_MINUTE} times a minute and answers the rest 503 until the window frees a slot`, async () => {
   const { server, logEntries } = await freshServer();
   introspectionRequests.length = 0;
+  const statuses = [];
+  let lastResponse;
   for (let attempt = 0; attempt < INTROSPECTIONS_PER_MINUTE + 10; attempt++) {
-    const response = await postListTools(server, { Authorization: `Bearer junk${attempt}` });
-    assert.equal(response.status, 401);
+    lastResponse = await postListTools(server, { Authorization: `Bearer junk${attempt}` });
+    statuses.push(lastResponse.status);
   }
+  assert.deepEqual(statuses.slice(0, INTROSPECTIONS_PER_MINUTE), Array(INTROSPECTIONS_PER_MINUTE).fill(401));
+  assert.deepEqual(statuses.slice(INTROSPECTIONS_PER_MINUTE), Array(10).fill(503));
+  const retryAfterSeconds = Number(lastResponse.headers.get("retry-after"));
+  assert.ok(retryAfterSeconds >= 55 && retryAfterSeconds <= 60, `Retry-After ${retryAfterSeconds}`);
+  assert.equal(lastResponse.headers.get("www-authenticate"), null);
   assert.equal(introspectionRequests.length, INTROSPECTIONS_PER_MINUTE);
   const reasons = rejectionMessages(logEntries);
   assert.deepEqual(reasons.slice(-10), Array(10).fill("bearer token rejected: introspection_busy"));
@@ -104,7 +111,11 @@ test(`runs at most ${CONCURRENT_INTROSPECTIONS} introspections at once`, async (
   const responses = await Promise.all(
     Array.from({ length: 20 }, (_, index) => postListTools(server, { Authorization: `Bearer parallel${index}` })),
   );
-  assert.ok(responses.every((response) => response.status === 401));
+  const busyResponses = responses.filter((response) => response.status === 503);
+  assert.equal(responses.filter((response) => response.status === 401).length, CONCURRENT_INTROSPECTIONS);
+  assert.equal(busyResponses.length, 20 - CONCURRENT_INTROSPECTIONS);
+  assert.ok(busyResponses.every((response) => response.headers.get("retry-after") === "1"));
+  assert.ok(busyResponses.every((response) => response.headers.get("www-authenticate") === null));
   assert.ok(slowOktaState.maxInFlight <= CONCURRENT_INTROSPECTIONS, `max in flight ${slowOktaState.maxInFlight}`);
   assert.equal(slowOktaState.calls, CONCURRENT_INTROSPECTIONS);
   assert.equal(

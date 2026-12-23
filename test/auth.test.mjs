@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createServer } from "node:http";
 import { after, before, beforeEach, test } from "node:test";
 import { createBearerAuthenticator, oidcConfigFromEnv } from "../dist/auth.js";
 import {
@@ -10,6 +11,7 @@ import {
   connect,
   googleIdToken,
   INACTIVE_TOKEN,
+  listen,
   mcpUrl,
   NOT_USER_ACCESS_TOKENS,
   OTHER_CLIENT_TOKEN,
@@ -51,6 +53,12 @@ after(() => {
   trustingServer.close();
   fakeOkta.close();
 });
+
+function assertUnavailable(response) {
+  assert.equal(response.status, 503);
+  assert.match(response.headers.get("retry-after") ?? "", /^[1-9][0-9]*$/);
+  assert.equal(response.headers.get("www-authenticate"), null);
+}
 
 test("leaves OIDC off when no ALTDMP_OIDC_* variable is set", () => {
   assert.equal(oidcConfigFromEnv({}), undefined);
@@ -169,7 +177,7 @@ test("answers 403 for an active Okta token issued to another client", async () =
   assert.deepEqual(rejectionMessages(logEntries), ["bearer token rejected: wrong_client"]);
 });
 
-test("answers 401 when Okta cannot be reached", async () => {
+test("answers 503 with Retry-After and no challenge when Okta cannot be reached", async () => {
   const unreachableOkta = {
     issuer: `http://127.0.0.1:${await closedPort()}`,
     clientId: CLIENT_ID,
@@ -181,12 +189,31 @@ test("answers 401 when Okta cannot be reached", async () => {
     logEntries: unreachableLog,
   });
   const response = await postListTools(isolatedServer, { Authorization: `Bearer ${ACTIVE_TOKEN}` });
-  assert.equal(response.status, 401);
-  assert.equal(response.headers.get("www-authenticate"), 'Bearer error="invalid_token"');
+  assertUnavailable(response);
   assert.deepEqual(rejectionMessages(unreachableLog), [
     "bearer token rejected: introspection_unreachable",
   ]);
   isolatedServer.close();
+});
+
+test("answers 503 with Retry-After and no challenge when Okta answers with an error", async () => {
+  const failingOkta = await listen(
+    createServer((request, response) => {
+      request.resume();
+      response.statusCode = 500;
+      response.end("upstream failure");
+    }),
+  );
+  const failingLog = [];
+  const isolatedServer = await startMcp({
+    authenticate: createBearerAuthenticator({ oidc: oidcConfig(failingOkta), trustCloudRunIam: false }),
+    logEntries: failingLog,
+  });
+  const response = await postListTools(isolatedServer, { Authorization: `Bearer ${ACTIVE_TOKEN}` });
+  assertUnavailable(response);
+  assert.deepEqual(rejectionMessages(failingLog), ["bearer token rejected: introspection_error"]);
+  isolatedServer.close();
+  failingOkta.close();
 });
 
 test("reuses a positive introspection result for the same token", async () => {
