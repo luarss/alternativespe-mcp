@@ -224,11 +224,10 @@ async function gatedIntrospection(
 function createOktaCheck(config: OidcConfig): TokenCheck {
   const acceptedTokens = new IdentityCache();
   const refusedTokens = new IdentityCache();
+  const pendingChecks = new Map<string, Promise<CallerIdentity>>();
   const gate = new IntrospectionGate(MAX_INTROSPECTIONS_PER_MINUTE, MAX_CONCURRENT_INTROSPECTIONS);
-  return async (token) => {
-    const cacheKey = tokenDigest(token);
-    const cachedIdentity = acceptedTokens.get(cacheKey) ?? refusedTokens.get(cacheKey);
-    if (cachedIdentity) return cachedIdentity;
+
+  async function checkWithOkta(token: string, cacheKey: string): Promise<CallerIdentity> {
     const checkedAtMs = Date.now();
     const outcome = await gatedIntrospection(gate, config, token);
     if (outcome.kind === "rejected") return outcome;
@@ -240,6 +239,17 @@ function createOktaCheck(config: OidcConfig): TokenCheck {
       refusedTokens.set(cacheKey, identity, checkedAtMs + REFUSAL_CACHE_TTL_MS);
     }
     return identity;
+  }
+
+  return (token) => {
+    const cacheKey = tokenDigest(token);
+    const cachedIdentity = acceptedTokens.get(cacheKey) ?? refusedTokens.get(cacheKey);
+    if (cachedIdentity) return Promise.resolve(cachedIdentity);
+    const pendingCheck = pendingChecks.get(cacheKey);
+    if (pendingCheck) return pendingCheck;
+    const check = checkWithOkta(token, cacheKey).finally(() => pendingChecks.delete(cacheKey));
+    pendingChecks.set(cacheKey, check);
+    return check;
   };
 }
 

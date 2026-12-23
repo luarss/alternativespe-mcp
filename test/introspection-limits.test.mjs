@@ -3,6 +3,7 @@ import { createServer } from "node:http";
 import { after, before, test } from "node:test";
 import { createBearerAuthenticator } from "../dist/auth.js";
 import {
+  ACTIVE_TOKEN,
   CLIENT_ID,
   CLIENT_SECRET,
   INACTIVE_TOKEN,
@@ -37,7 +38,7 @@ async function freshServer(oidc = oidcConfig(fakeOkta)) {
   return { server, logEntries };
 }
 
-function startSlowOkta(state) {
+function startSlowOkta(state, status = 200) {
   return listen(
     createServer((request, response) => {
       request.resume();
@@ -46,11 +47,16 @@ function startSlowOkta(state) {
       state.maxInFlight = Math.max(state.maxInFlight, state.inFlight);
       setTimeout(() => {
         state.inFlight -= 1;
+        response.statusCode = status;
         response.setHeader("Content-Type", "application/json");
         response.end(JSON.stringify({ active: false }));
       }, SLOW_OKTA_DELAY_MS);
     }),
   );
+}
+
+function slowOktaConfig(slowOkta) {
+  return { issuer: `http://127.0.0.1:${slowOkta.address().port}`, clientId: CLIENT_ID, clientSecret: CLIENT_SECRET };
 }
 
 test("refuses a malformed token without calling Okta", async () => {
@@ -124,4 +130,37 @@ test(`runs at most ${CONCURRENT_INTROSPECTIONS} introspections at once`, async (
   );
   server.close();
   slowOkta.close();
+});
+
+test("shares one introspection between parallel requests with the same fresh token", async () => {
+  const { server } = await freshServer();
+  introspectionRequests.length = 0;
+  const responses = await Promise.all(
+    Array.from({ length: 35 }, () => postListTools(server, { Authorization: `Bearer ${ACTIVE_TOKEN}` })),
+  );
+  assert.deepEqual(
+    responses.map((response) => response.status),
+    Array(35).fill(200),
+  );
+  assert.equal(introspectionRequests.length, 1);
+  server.close();
+});
+
+test("forgets a shared introspection once it fails, so the next request asks Okta again", async () => {
+  const failingOktaState = { inFlight: 0, maxInFlight: 0, calls: 0 };
+  const failingOkta = await startSlowOkta(failingOktaState, 500);
+  const { server } = await freshServer(slowOktaConfig(failingOkta));
+  const parallel = await Promise.all(
+    Array.from({ length: 10 }, () => postListTools(server, { Authorization: "Bearer shared-failing" })),
+  );
+  assert.deepEqual(
+    parallel.map((response) => response.status),
+    Array(10).fill(503),
+  );
+  assert.equal(failingOktaState.calls, 1);
+  const retry = await postListTools(server, { Authorization: "Bearer shared-failing" });
+  assert.equal(retry.status, 503);
+  assert.equal(failingOktaState.calls, 2);
+  server.close();
+  failingOkta.close();
 });
